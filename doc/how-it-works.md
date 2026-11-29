@@ -98,30 +98,33 @@ final boxes = [Box(1), Box.zero, Box.one];
   not among the given paths): a conversion in a part file whose orphaned import
   lives in an off-limits file stays prefixed, while other conversions in that
   part file still proceed.
-- **Writes**: Every file of a library goes to a hidden sibling temp file first,
-  with a hidden backup of its original bytes, and the originals are replaced by
-  rename only after all of them are written. A failed write (disk full,
-  permissions) changes nothing in that library, and if a rename fails the files
-  already replaced are restored. A file edited or deleted after the run analyzed
-  it is left as it is: the library is dropped with exit 74, though an edit in
-  the instant before the rename is still lost. A rewrite keeps the mode, setuid,
-  setgid and sticky included, the group and the BOM, and writes through a
-  symlink to its target, but it is a new file: hard links detach, and owner,
-  ACLs and extended attributes are not carried over. A group you cannot set
-  stops the write with exit 74 when the mode gives it access, and is given up
-  when the mode gives it none. The directory must be writable, not just the
-  file.
-- **After a kill**: Each rename is atomic but the set is not, so a process
-  killed between renames leaves the library partly replaced, and it may no
-  longer analyze. `ulimit -f` counts as a kill, since exceeding it ends the
-  process. A kill can leave two kinds of hidden file beside the sources, which
-  no run reads. `.<file>.<pid>.<n>.shorthand-tmp` holds new text or an
-  unfinished copy, never the only copy of anything, and you can delete it.
-  `.<file>.<pid>.<n>.shorthand-backup` always holds a file's complete original
-  bytes and mode and can be the only copy left, so keep it until you have
-  checked. Run `dart analyze` first: if the library is clean, the run had
-  finished, so keep the result and delete the backups. Otherwise undo the run by
-  moving each backup over its file, unless you have edited that file since:
+- **Writes**: A single-file library is written to a hidden sibling temp file
+  and replaced by one atomic rename, with no backup. Multi-unit libraries
+  (a library and its `part` files) also stage a hidden backup of each original's
+  bytes, replacing the originals by rename only after every sibling is written.
+  A failed write (disk full, permissions) changes nothing in that library, and
+  if a multi-file rename fails the files already replaced are restored. A file
+  edited or deleted after the run analyzed it is left as it is: the library is
+  dropped with exit 74, though an edit in the instant before the rename is
+  still lost. A rewrite keeps the mode, setuid, setgid and sticky included, the
+  group and the BOM, and writes through a symlink to its target, but it is a new
+  file: hard links detach, and owner, ACLs and extended attributes are not
+  carried over. A group you cannot set stops the write with exit 74 when the
+  mode gives it access, and is given up when the mode gives it none. The
+  directory must be writable, not just the file.
+- **After a kill**: Each rename is atomic, so a single-file library is either
+  untouched or completely replaced; for multi-unit libraries, the set of renames
+  is not atomic, so a process killed between renames leaves the library partly
+  replaced and it may no longer analyze. `ulimit -f` counts as a kill, since
+  exceeding it ends the process. A kill can leave two kinds of hidden file
+  beside the sources, which no run reads. `.<file>.<pid>.<n>.shorthand-tmp`
+  holds new text or an unfinished copy, never the only copy of anything, and you
+  can delete it. `.<file>.<pid>.<n>.shorthand-backup` always holds a file's
+  complete original bytes and mode (for multi-unit writes) and can be the only
+  copy left, so keep it until you have checked. Run `dart analyze` first: if
+  the library is clean, the run had finished, so keep the result and delete the
+  backups. Otherwise undo the run by moving each backup over its file, unless
+  you have edited that file since:
 
   ```sh
   mv lib/.main.dart.123.1.shorthand-backup lib/main.dart
@@ -133,14 +136,20 @@ Every candidate verification requires an analyzer resolution. To make runs fast,
 `shorthand` caches analyzer data on the OS:
 
 - **Cache locations**:
-  - **macOS**: `~/Library/Caches/shorthand_sanitizer`
-  - **Linux**: `$XDG_CACHE_HOME/shorthand_sanitizer` (or
-    `~/.cache/shorthand_sanitizer`)
-  - **Windows**: `%LOCALAPPDATA%\shorthand_sanitizer`
+  - **macOS**: `~/Library/Caches/shorthand_sanitizer/cache.bin`
+  - **Linux**: `$XDG_CACHE_HOME/shorthand_sanitizer/cache.bin` (or
+    `~/.cache/shorthand_sanitizer/cache.bin`)
+  - **Windows**: `%LOCALAPPDATA%\shorthand_sanitizer\cache.bin`
 - **What is cached**: Linked element models and unlinked unit summaries for the
-  Dart SDK, dependencies, and project libraries are persisted to an evicting
-  file byte store (capped at 64 MiB, LRU) fronted by an in-memory cache;
-  speculative trial overlays stay in memory.
+  Dart SDK, dependencies, and project libraries are stored in a single 64 MiB
+  transactional `cache.bin` file (sparse on filesystems that support it) with
+  CLOCK eviction, fronted by an in-memory cache and flushed at the end of each
+  run. On first creation, `cache.bin` cleans up legacy two-hex shard
+  directories from earlier releases. Speculative trial overlays and runs on
+  system-temp fixtures stay in memory only, while a successful write promotes
+  the verified rewritten text's bundles to `cache.bin` (`--dry-run` promotes to
+  memory only). Pass `--no-persist-cache` (or `Sanitizer(persistCache: false)`)
+  to keep only the in-memory tier without writing to disk.
 - **Effects on OS & Performance**:
   - **First run vs subsequent runs**: The first run links element models.
     Subsequent runs (such as running without `-n` after a `--dry-run`, or
@@ -150,5 +159,5 @@ Every candidate verification requires an analyzer resolution. To make runs fast,
   - **Safe to clear**: You can wipe the cache folder at any time
     (`rm -rf ~/Library/Caches/shorthand_sanitizer`); `shorthand` rebuilds it
     automatically on the next run.
-  - **No usable cache directory**: `shorthand` then caches in memory only, for
-    the length of the run.
+  - **No usable cache directory or I/O error**: `shorthand` falls back to
+    in-memory caching for the length of the run.

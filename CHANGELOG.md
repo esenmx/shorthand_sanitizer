@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `--dart-format` CLI flag to run the discovered SDK's `dart format` on
+  modified files only (no-op on `--dry-run` or zero changes; exits `74` on
+  failure).
+- `--[no-]persist-cache` CLI flag and `Sanitizer(persistCache: true)` to keep
+  analyzer summaries in memory without writing to disk.
+- `Sanitizer.discoverRoots([String? workingDirectory])` static API sharing
+  conventional root and Pub workspace discovery with the CLI.
+- `--explain` now reports cache backing and hit/miss counts (`note: cache ...`)
+  on stderr.
+
+### Changed
+
+- Analyzer disk cache migrated from loose shard files (`EvictingFileByteStore`)
+  to a single 64 MiB transactional `cache.bin` (`SingleFileByteStore`) with
+  CLOCK eviction, end-of-run flushing, automatic legacy shard cleanup on first
+  creation, and persistence of post-write rewritten bundles.
+- Raised `analyzer` dependency floor from `^14.0.0` to `^14.6.0`.
+- Single-file library writes now replace atomically via one temp sibling and
+  rename without staging a `.shorthand-backup` (multi-unit writes still stage
+  backups for rollback).
+
+### Fixed
+
+- Isolated per-run speculative cache state and symlink path resolution so
+  concurrent `Sanitizer.run()` calls in one isolate no longer interfere.
+- Removed the 3-round convergence cap and added wave bisection in recovery so
+  interacting candidates no longer drop innocent sites in the same library.
+- Deduplicated `git rev-parse --show-toplevel` across paths in one repository
+  while still discovering nested repositories and symlinked subtrees.
+- Scanned all `dart` executables on `PATH` when locating the Dart SDK, checked
+  stale file contents before opening for append in `replaceFiles`, and ensured
+  the CLI spinner cancels cleanly on errors.
+
 ## 0.13.1 - 2026-11-26
 
 ### Changed

@@ -35,6 +35,9 @@ files or directories to narrow the run.
 # Sanitize every default root that exists
 shorthand
 
+# Sanitize every default root that exists and format modified files
+shorthand --dart-format
+
 # Preview changes (--dry-run)
 shorthand lib test -n
 
@@ -65,6 +68,9 @@ shorthand lib -n --format=json
 
 # Also rewrite files whose library already has analysis errors
 shorthand --allow-errors
+
+# Keep analyzer summaries in memory only without writing cache.bin
+shorthand --no-persist-cache
 
 # Show version (-h for full options)
 shorthand -v
@@ -105,14 +111,20 @@ shorthand -v
   its library still converts but keeps every import, since that part may need
   one.
 - `--explain` (`-e`): After each file's conversions, lists every candidate site
-  left prefixed with its reason, and on stderr names the Dart SDK used and lists
-  each generated file skipped. Reasons include `no context type`,
+  left prefixed with its reason, and on stderr names the Dart SDK and cache
+  backing (`note: cache ...` with hit/miss counts) plus each generated file
+  skipped. Reasons include `no context type`,
   `context type Color declares no static red`, `rebinds to Base.a`, the
   analyzer's own error on the shorthand, and `skip-listed`. Sites `shorthand`
   never considers, such as `Enum.values`, `@Type.member` annotations, unnamed
   constructors (`Text(...)`), or a static field read as a receiver
   (`Fit.cover.name`), are not listed. Point it at one file — a Flutter app keeps
   thousands of `Theme.of(context)`-style sites prefixed.
+- `--dart-format`: Runs the discovered SDK's `dart format` on the files modified
+  by this run (no-op on `--dry-run` or when nothing changed).
+- `--[no-]persist-cache`: On by default — persists analyzer summaries in the
+  user cache directory (`cache.bin`). Pass `--no-persist-cache` to keep only the
+  in-memory cache for the run.
 - `--set-exit-if-changed`: Exits 1 if any site converted (or, with `--dry-run`,
   would convert). Without `--dry-run` the files are still written, as with
   `dart format`. A skipped file fails the run with 65 whether or not this flag
@@ -135,7 +147,7 @@ shorthand -v
 | `64` | Usage error: bad option, invalid glob, malformed `--skip` or `--since` value, `--changed` with `--since`, missing or non-`.dart` path, no default root. Also when git cannot answer `--changed` or `--since`: unknown revision, not a git repository, git missing or failing. |
 | `65` | A file the run should have processed was skipped: its library has analysis errors (see `--allow-errors`), its package is below language 3.10 or has no package config entry (`dart pub get`), it is a part whose library does not exist, a file of its library could not be read or is not valid UTF-8 (`--allow-errors` does not change this), or a directory could not be read. Everything else still ran; the warnings on stderr name each one. Takes precedence over `1`. |
 | `69` | Dart SDK not found, or `DART_SDK` is set to a directory that is not one. |
-| `74` | A file could not be written (read-only file or directory, disk full), or was edited or deleted while the run analyzed it. The library's conversions were dropped and its files keep their current bytes ([how writes work](how-it-works.md#which-files-it-touches)). If a file could not be restored after a failed rename, the error names it and its backup. Earlier libraries stay written, and the rest of the run still completed. Takes precedence over `65` and `1`. |
+| `74` | `dart format` failed under `--dart-format`, or a file could not be written (read-only file or directory, disk full), or was edited or deleted while the run analyzed it. The library's conversions were dropped and its files keep their current bytes ([how writes work](how-it-works.md#which-files-it-touches)). If a file could not be restored after a failed rename, the error names it and its backup. Earlier libraries stay written, and the rest of the run still completed. Takes precedence over `65` and `1`. |
 
 ## JSON report
 
