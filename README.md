@@ -16,7 +16,7 @@ is verified by the Dart analyzer and kept only when it changes nothing.
 
 ```bash
 dart install shorthand_sanitizer
-shorthand && dart format .
+shorthand --dart-format
 ```
 
 Needs Dart **3.13+** and rewrites packages targeting language version **3.10+**.
@@ -26,19 +26,41 @@ Alternative install: `dart pub global activate shorthand_sanitizer`.
 
 ```dart
 // Before
-return Padding(
+const heading = [
+  FontVariation.weight(600),
+  FontVariation.width(100),
+  FontVariation.opticalSize(24),
+];
+
+final style = TextStyle(
+  fontVariations: heading,
+  decoration: TextDecoration.combine([
+    TextDecoration.underline,
+    TextDecoration.lineThrough,
+  ]),
+);
+
+Widget title(String label) => Padding(
   padding: EdgeInsets.all(16),
   child: Text(
     label,
+    style: style,
     textAlign: TextAlign.center,
     overflow: TextOverflow.ellipsis,
   ),
 );
 
-// After `shorthand && dart format .`
-return Padding(
+// After `shorthand --dart-format`
+const heading = <FontVariation>[.weight(600), .width(100), .opticalSize(24)];
+
+final style = TextStyle(
+  fontVariations: heading,
+  decoration: .combine([.underline, .lineThrough]),
+);
+
+Widget title(String label) => Padding(
   padding: .all(16),
-  child: Text(label, textAlign: .center, overflow: .ellipsis),
+  child: Text(label, style: style, textAlign: .center, overflow: .ellipsis),
 );
 ```
 
@@ -46,6 +68,7 @@ return Padding(
 
 ```bash
 shorthand                              # rewrite default roots in place
+shorthand --dart-format                # rewrite and format modified files
 shorthand lib test -n                  # preview (--dry-run)
 shorthand --changed                    # only uncommitted git files
 shorthand lib/page.dart -n --explain   # why sites stayed prefixed
@@ -56,7 +79,8 @@ shorthand -n --set-exit-if-changed     # CI gate (1=would convert, 65=skipped)
 
 - [CLI reference](doc/cli-reference.md) — `PATH` setup, every option (`--skip`,
   `--exclude`, `--since`, `--allow-errors`, `--include-generated`,
-  `--no-analyzer-excludes`), exit codes, and `--format=json` schema.
+  `--no-analyzer-excludes`, `--dart-format`, `--no-persist-cache`), exit codes,
+  and `--format=json` schema.
 - [How it works](doc/how-it-works.md) — analyzer verification, what converts vs
   what stays prefixed, generated-file detection, atomic writes and crash
   recovery, and disk cache.
