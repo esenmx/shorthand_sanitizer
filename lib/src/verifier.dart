@@ -14,6 +14,7 @@ var _stamp = 0;
 final class _LibrarySanitizer({
   required final AnalysisContext context,
   required final OverlayResourceProvider overlay,
+  required final RunByteStore byteStore,
   required final ResolvedLibraryResult library,
   required final List<_UnitPlan> unitPlans,
   required final bool dryRun,
@@ -63,6 +64,8 @@ final class _LibrarySanitizer({
   var _orphanCuts = const <String, List<_DirectiveCut>>{};
 
   final _overlaid = <String, String>{};
+  final _installKeys = <String, Set<String>>{};
+  Set<String> _writtenKeys = const {};
 
   Future<List<FileResult>> run() async {
     Map<String, String>? texts;
@@ -99,6 +102,9 @@ final class _LibrarySanitizer({
           texts = null;
         }
       }
+      if (texts != null) {
+        byteStore.promote(_writtenKeys, toDisk: !dryRun);
+      }
     } finally {
       // Unconditional: an overlay holds speculative text, so bailing out with
       // it still installed leaks an unverified rewrite into every file
@@ -125,6 +131,7 @@ final class _LibrarySanitizer({
         }
       }
       if (changed) await context.applyPendingFileChanges();
+      byteStore.clearSpeculative();
     }
 
     final converted = texts == null ? const <_Candidate>[] : _active;
@@ -489,6 +496,7 @@ final class _LibrarySanitizer({
   void _accept(_Attempt a) {
     _clean = a.rewritten;
     _cleanLibrary = a.library;
+    _writtenKeys = a.cacheKeys;
     _orphanCuts = _hasPartWithoutUnit
         ? const {}
         : _orphanRanges(a.library, _userImportIssues);
@@ -515,27 +523,43 @@ final class _LibrarySanitizer({
           library.unitWithPath(path)?.content;
       if (base != null) texts[path] = _stripRanges(base, cuts);
     }
+    byteStore.beginWave();
+    final changedPaths = <String>[];
     for (final plan in unitPlans) {
       final path = plan.unitPath;
-      _overlay(
+      if (_overlay(
         path,
         texts[path] ?? clean.texts[path] ?? plan.original.content,
         plan.original.content,
-      );
+      )) {
+        changedPaths.add(path);
+      }
     }
     for (final MapEntry(key: path, value: text) in texts.entries) {
       if (!unitPlans.any((p) => p.unitPath == path)) {
-        _overlay(path, text, library.unitWithPath(path)?.content);
+        if (_overlay(path, text, library.unitWithPath(path)?.content)) {
+          changedPaths.add(path);
+        }
       }
     }
     await context.applyPendingFileChanges();
     final check = await context.currentSession.getResolvedLibraryContaining(
       unitPlans.first.unitPath,
     );
+    final keys = byteStore.endWave();
+    for (final path in changedPaths) {
+      _installKeys[path] = keys;
+    }
     final stray = check is ResolvedLibraryResult
         ? _firstNew(check, (_, _) => false)
         : null;
-    if (check is ResolvedLibraryResult && stray == null) return texts;
+    if (check is ResolvedLibraryResult && stray == null) {
+      _writtenKeys = {
+        ...keys,
+        for (final path in _overlaid.keys) ...?_installKeys[path],
+      };
+      return texts;
+    }
 
     final leaves = stray == null ? 'an unresolvable library' : _describe(stray);
     _refuseAll('pruning its orphaned imports leaves $leaves');
@@ -638,31 +662,47 @@ final class _LibrarySanitizer({
     _active = [];
   }
 
-  void _overlay(String path, String text, [String? originalContent]) {
+  bool _overlay(String path, String text, [String? originalContent]) {
     final current = _overlaid[path] ?? originalContent;
-    if (current == text) return;
+    if (current == text) return false;
     overlay.setOverlay(path, content: text, modificationStamp: ++_stamp);
     _overlaid[path] = text;
     context.changeFile(path);
+    return true;
   }
 
   /// Rewrites all units in [unitPlans] with [set] applied and resolves the
   /// library once.
   Future<_Attempt?> _attempt(List<_Candidate> set) async {
     final rewritten = _apply(set);
+    byteStore.beginWave();
+    final changedPaths = <String>[];
     for (final plan in unitPlans) {
-      _overlay(
+      if (_overlay(
         plan.unitPath,
         rewritten.texts[plan.unitPath] ?? plan.original.content,
         plan.original.content,
-      );
+      )) {
+        changedPaths.add(plan.unitPath);
+      }
     }
     await context.applyPendingFileChanges();
     final check = await context.currentSession.getResolvedLibraryContaining(
       unitPlans.first.unitPath,
     );
+    final keys = byteStore.endWave();
+    for (final path in changedPaths) {
+      _installKeys[path] = keys;
+    }
     if (check is! ResolvedLibraryResult) return null;
-    return await _verdict(rewritten, check);
+    return await _verdict(
+      rewritten,
+      check,
+      cacheKeys: {
+        ...keys,
+        for (final path in _overlaid.keys) ...?_installKeys[path],
+      },
+    );
   }
 
   _LibraryRewritten _apply(List<_Candidate> set) {
@@ -728,8 +768,9 @@ final class _LibrarySanitizer({
   /// Node-level verdict on an applied set across all units in [unitPlans].
   Future<_Attempt> _verdict(
     _LibraryRewritten rewritten,
-    ResolvedLibraryResult checkLib,
-  ) async {
+    ResolvedLibraryResult checkLib, {
+    required Set<String> cacheKeys,
+  }) async {
     final activeUnitPaths = {
       for (final c in rewritten.newOffsets.keys) c.unitPath,
     };
@@ -850,6 +891,7 @@ final class _LibrarySanitizer({
       checkLib,
       culprits,
       stray: stray == null ? null : _describe(stray),
+      cacheKeys: cacheKeys,
     );
   }
 

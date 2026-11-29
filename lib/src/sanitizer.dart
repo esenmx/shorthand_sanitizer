@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:analyzer/dart/analysis/analysis_context.dart';
 import 'package:analyzer/dart/analysis/results.dart' hide FileResult;
@@ -20,12 +19,10 @@ import 'package:analyzer/source/line_info.dart';
 // same classes.
 // ignore_for_file: implementation_imports
 import 'package:analyzer/src/dart/analysis/analysis_context_collection.dart';
-import 'package:analyzer/src/dart/analysis/byte_store.dart';
-import 'package:analyzer/src/dart/analysis/file_byte_store.dart';
-import 'package:cli_util/cli_util.dart';
 import 'package:glob/glob.dart';
 import 'package:package_config/package_config.dart';
 import 'package:path/path.dart' as p;
+import 'package:shorthand_sanitizer/src/cache.dart';
 
 part 'collector.dart';
 part 'generated.dart';
@@ -264,13 +261,12 @@ final class Sanitizer({
     final gate = _PackageGate();
     final packageRoots = {for (final f in collected) ?gate.rootOf(f)};
     final roots = {...paths.map(_canonical), ...packageRoots};
-    final byteStore = _createByteStore();
     final tempRoot = _canonical(Directory.systemTemp.path);
     final tempReal = _real(tempRoot);
     final ephemeral = collected.every(
       (f) => p.isWithin(tempRoot, f) || p.isWithin(tempReal, _real(f)),
     );
-    byteStore.speculative = ephemeral;
+    final byteStore = openRunByteStore(persist: true, ephemeral: ephemeral);
     final collection = AnalysisContextCollectionImpl(
       includedPaths: [
         for (final root in roots)
@@ -510,6 +506,7 @@ final class Sanitizer({
             batchResults = await _LibrarySanitizer(
               context: context,
               overlay: overlay,
+              byteStore: byteStore,
               library: library,
               unitPlans: unitPlans,
               dryRun: dryRun,
@@ -520,7 +517,7 @@ final class Sanitizer({
               scopePathOf: scopePathOf,
             ).run();
           } finally {
-            byteStore.speculative = ephemeral;
+            byteStore.speculative = false;
           }
         }
 
@@ -542,6 +539,7 @@ final class Sanitizer({
     } finally {
       byteStore.speculative = false;
       await collection.dispose();
+      byteStore.finish();
     }
   }
 

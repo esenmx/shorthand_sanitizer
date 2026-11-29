@@ -377,6 +377,7 @@ final class _Attempt(
   final ResolvedLibraryResult library,
   final Set<_Candidate> culprits, {
   required final String? stray,
+  required final Set<String> cacheKeys,
 }) {
   bool get isClean => culprits.isEmpty && stray == null;
 }
