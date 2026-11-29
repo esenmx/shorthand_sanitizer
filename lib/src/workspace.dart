@@ -1,5 +1,19 @@
 part of 'sanitizer.dart';
 
+/// Conventional root directories, in discovery order; the CLI's default paths.
+const defaultRoots = [
+  'lib',
+  'bin',
+  'test',
+  'example',
+  'tool',
+  'integration_test',
+  'benchmark',
+];
+
+bool _shouldSkipDirectory(String name, {required bool isPackageRoot}) =>
+    name.startsWith('.') || (isPackageRoot && name == 'build');
+
 /// Absolute and normalized, case kept: `p.canonicalize` lowercases on
 /// Windows, where package-config roots keep their case.
 String _canonical(String path) => p.normalize(p.absolute(path));
@@ -138,9 +152,9 @@ List<String> _collectFiles(
       // A package's own build output, not a `build/` directory of sources.
       final isPackageRoot = File(p.join(dir.path, 'pubspec.yaml')).existsSync();
       for (final entity in entities) {
-        final base = p.basename(entity.path);
+        final name = p.basename(entity.path);
         if (entity is Directory) {
-          if (base.startsWith('.') || (isPackageRoot && base == 'build')) {
+          if (_shouldSkipDirectory(name, isPackageRoot: isPackageRoot)) {
             continue;
           }
           dirQueue.add(entity);
@@ -285,4 +299,124 @@ Set<String> _discoverGitChangedFiles({
     }
   }
   return realPaths;
+}
+
+/// Existing conventional roots in [base] and under any Pub workspace members
+/// declared in `pubspec.yaml`.
+({List<String> roots, List<String> errors}) _discoverDefaultRoots(String base) {
+  final roots = [
+    for (final d in defaultRoots)
+      if (Directory(p.join(base, d)).existsSync()) d,
+  ];
+  final (:members, :errors) = _workspaceMembers(base);
+  if (errors.isNotEmpty) return (roots: const [], errors: errors);
+  for (final member in members) {
+    for (final d in defaultRoots) {
+      final candidate = p.normalize(p.join(member, d));
+      if (Directory(p.join(base, candidate)).existsSync() &&
+          !roots.any(
+            (r) => p.equals(r, candidate) || p.isWithin(r, candidate),
+          )) {
+        roots.add(candidate);
+      }
+    }
+  }
+  return (roots: roots, errors: const []);
+}
+
+({List<String> members, List<String> errors}) _workspaceMembers(String base) {
+  final pubspecPath = p.join(base, 'pubspec.yaml');
+  final pubspec = File(pubspecPath);
+  if (!pubspec.existsSync()) return (members: const [], errors: const []);
+  final String text;
+  try {
+    text = pubspec.readAsStringSync();
+  } on FileSystemException {
+    return (members: const [], errors: const []);
+  }
+  final List<String> declared;
+  try {
+    declared = _declaredWorkspaceMembers(text, sourceUrl: .file(pubspecPath));
+  } on YamlException catch (e) {
+    return (members: const [], errors: ['$e']);
+  }
+  if (declared.isEmpty) return (members: const [], errors: const []);
+
+  List<String>? candidateDirs;
+  final members = <String>[];
+  final errors = <String>[];
+  for (final entry in declared) {
+    final posixEntry = entry.replaceAll(r'\', '/');
+    if (!RegExp(r'[*?\x5b{]').hasMatch(posixEntry)) {
+      if (Directory(p.join(base, entry)).existsSync()) {
+        members.add(p.normalize(entry));
+      } else {
+        errors.add('workspace member "$entry" does not exist');
+      }
+      continue;
+    }
+    final Glob glob;
+    try {
+      glob = Glob(posixEntry, context: p.posix);
+    } on FormatException catch (e) {
+      errors.add('invalid workspace member glob "$entry": ${e.message}');
+      continue;
+    }
+    final allDirs = candidateDirs ??= _walkSubdirectories(base);
+    final matched = [
+      for (final rel in allDirs)
+        if (glob.matches(p.posix.joinAll(p.split(rel)))) rel,
+    ]..sort();
+    if (matched.isEmpty) {
+      errors.add('workspace member "$entry" matched no directory');
+    } else {
+      members.addAll(matched);
+    }
+  }
+  return (members: members, errors: errors);
+}
+
+/// The `workspace:` entries of a pubspec, as written. An empty `workspace:`
+/// declares none, as for pub.
+///
+/// Throws a [YamlException] when [text] is not YAML or `workspace` is not a
+/// list of strings.
+List<String> _declaredWorkspaceMembers(String text, {required Uri sourceUrl}) {
+  final Object? doc = loadYaml(text, sourceUrl: sourceUrl);
+  if (doc is! YamlMap) return const [];
+  return switch (doc.nodes['workspace']) {
+    null || YamlScalar(value: null) => const [],
+    YamlList(:final nodes) when nodes.every((n) => n.value is String) => [
+      for (final n in nodes)
+        if (n.value case final String entry) entry,
+    ],
+    final node => throw YamlException(
+      '"workspace" must be a list of strings',
+      node.span,
+    ),
+  };
+}
+
+List<String> _walkSubdirectories(String base) {
+  final result = <String>[];
+  final queue = <Directory>[.new(base)];
+  while (queue.isNotEmpty) {
+    final dir = queue.removeLast();
+    final List<FileSystemEntity> children;
+    try {
+      children = dir.listSync(followLinks: false);
+    } on FileSystemException {
+      continue;
+    }
+    final isPkg = File(p.join(dir.path, 'pubspec.yaml')).existsSync();
+    for (final child in children) {
+      if (child is! Directory) continue;
+      final name = p.basename(child.path);
+      if (_shouldSkipDirectory(name, isPackageRoot: isPkg)) continue;
+      final rel = p.normalize(p.relative(child.path, from: base));
+      result.add(rel);
+      queue.add(child);
+    }
+  }
+  return result;
 }

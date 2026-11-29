@@ -37,6 +37,10 @@ String? sdkPath() {
   return null;
 }
 
+/// The `dart` executable of the SDK at [sdkDir].
+String dartExecutablePath(String sdkDir) =>
+    p.join(sdkDir, 'bin', Platform.isWindows ? 'dart.exe' : 'dart');
+
 /// Whether [dir] is a Dart SDK: it holds `version` and `lib/_internal`.
 bool _isDartSdk(String dir) =>
     File(p.join(dir, 'version')).existsSync() &&

@@ -6,6 +6,9 @@ import 'dart:io';
 import 'package:checks/checks.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorthand_sanitizer/shorthand_sanitizer.dart';
+import 'package:shorthand_sanitizer/src/cache.dart' show closeDiskStores;
+import 'package:shorthand_sanitizer/src/sanitizer.dart'
+    show runSanitizerDetailed;
 import 'package:test/test.dart';
 
 import 'helpers.dart';
@@ -1031,4 +1034,132 @@ void apply() => setTone(Tone.warm);
           .equals(File(p.join(seqB.path, 'lib', 'b.dart')).readAsStringSync());
     },
   );
+
+  group('Sanitizer.discoverRoots', () {
+    test('discovers conventional roots for a single package', () {
+      final dir = fixture('roots_single', {
+        'lib/a.dart': '',
+        'test/a_test.dart': '',
+      });
+      check(Sanitizer.discoverRoots(dir.path)).deepEquals([
+        p.normalize(p.join(dir.path, 'lib')),
+        p.normalize(p.join(dir.path, 'test')),
+      ]);
+    });
+
+    test('discovers Pub workspace list and glob members', () {
+      final dir = fixture('roots_ws', {
+        'pubspec.yaml': '''
+name: roots_ws
+publish_to: none
+environment:
+  sdk: ^3.11.0
+workspace:
+  - pkgs/a
+  - tools/*
+''',
+        'pkgs/a/pubspec.yaml': '''
+name: a
+resolution: workspace
+environment:
+  sdk: ^3.11.0
+''',
+        'pkgs/a/lib/a.dart': '',
+        'tools/b/pubspec.yaml': '''
+name: b
+resolution: workspace
+environment:
+  sdk: ^3.11.0
+''',
+        'tools/b/bin/b.dart': '',
+      }, pubGet: false);
+      check(Sanitizer.discoverRoots(dir.path)).deepEquals([
+        p.normalize(p.join(dir.path, 'pkgs', 'a', 'lib')),
+        p.normalize(p.join(dir.path, 'tools', 'b', 'bin')),
+      ]);
+    });
+
+    test('returns empty list when no conventional root exists', () {
+      final dir = tempDir('roots_empty');
+      check(Sanitizer.discoverRoots(dir.path)).isEmpty;
+    });
+
+    test('throws ArgumentError when directory does not exist', () {
+      final dir = tempDir('roots_missing');
+      final missing = p.join(dir.path, 'nope');
+      check(() => Sanitizer.discoverRoots(missing))
+          .throws<ArgumentError>()
+          .has('name', (e) => e.name)
+          .equals('workingDirectory');
+    });
+
+    test('throws FormatException on invalid workspace declaration', () {
+      final dir = fixture('roots_bad_ws', {
+        'pubspec.yaml': '''
+name: roots_bad_ws
+environment:
+  sdk: ^3.11.0
+workspace: not_a_list
+''',
+      }, pubGet: false);
+      check(() => Sanitizer.discoverRoots(dir.path)).throws<FormatException>();
+    });
+  });
+
+  group('cache persistence and promotion via runSanitizerDetailed', () {
+    test('persistCache: false writes no cache.bin to cacheDir', () async {
+      final dir = fixture('no_persist_api', {'lib/a.dart': convertible});
+      final cacheDir = tempDir('no_persist_cache');
+      addTearDown(closeDiskStores);
+
+      final detailed = await runSanitizerDetailed(
+        Sanitizer(persistCache: false),
+        [p.join(dir.path, 'lib', 'a.dart')],
+        cacheDir: cacheDir.path,
+      );
+      check(detailed.result.convertedCount).equals(1);
+      check(detailed.cache).isNotNull();
+      check(File(p.join(cacheDir.path, 'cache.bin')).existsSync()).isFalse;
+    });
+
+    test(
+      'promotes rewritten bundles on write and skips disk on dryRun',
+      () async {
+        final writePkg = fixture('promo_write', {
+          'lib/promo_w.dart': '''
+enum PromoFit { a, b }
+void promoTake(PromoFit f) {}
+void promoRun() => promoTake(PromoFit.a);
+''',
+        });
+        final cacheDir = tempDir('promo_cache');
+        addTearDown(closeDiskStores);
+
+        final writeRun = await runSanitizerDetailed(Sanitizer(), [
+          p.join(writePkg.path, 'lib', 'promo_w.dart'),
+        ], cacheDir: cacheDir.path);
+        check(writeRun.result.convertedCount).equals(1);
+        check(writeRun.cache)
+            .isNotNull()
+            .has('promoted', (c) => c.promoted)
+            .isGreaterThan(0);
+
+        final dryPkg = fixture('promo_dry', {
+          'lib/promo_d.dart': '''
+enum PromoDry { x, y }
+void promoDryTake(PromoDry d) {}
+void promoDryRun() => promoDryTake(PromoDry.x);
+''',
+        });
+        final dryRun = await runSanitizerDetailed(Sanitizer(dryRun: true), [
+          p.join(dryPkg.path, 'lib', 'promo_d.dart'),
+        ], cacheDir: cacheDir.path);
+        check(dryRun.result.convertedCount).equals(1);
+        check(dryRun.cache)
+            .isNotNull()
+            .has('promoted', (c) => c.promoted)
+            .equals(0);
+      },
+    );
+  });
 }

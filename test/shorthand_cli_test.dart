@@ -76,8 +76,10 @@ void main() {
       file.parent.path,
     ]);
     check(because: '${run.stderr}', run.exitCode).equals(0);
-    check(run.stderr as String).startsWith('note: using Dart SDK ');
-    check(LineSplitter.split(run.stderr as String)).length.equals(1);
+    final stderrLines = LineSplitter.split(run.stderr as String).toList();
+    check(stderrLines).length.equals(2);
+    check(stderrLines[0]).startsWith('note: using Dart SDK ');
+    check(stderrLines[1]).startsWith('note: cache ');
     check(jsonDecode(run.stdout as String))
         .isA<Map<String, Object?>>()
         .deepEquals({
@@ -412,6 +414,55 @@ void main() {
     check(run.stderr as String)
         .equals('not a directory or a .dart file: $fifo\n');
   }, testOn: '!windows');
+
+  test('--dart-format formats modified files only and keeps JSON valid', () {
+    const unformattedSibling = 'enum  Fit  {  cover , contain }\n';
+    const rawTouched =
+        "import 'fit.dart';\n"
+        'void  main ( ) { Fit f = Fit.cover ; print( f ); }\n';
+    final dir = fixture('cli_dart_format', {
+      'lib/fit.dart': unformattedSibling,
+      'lib/touched.dart': rawTouched,
+    });
+
+    final dry = shorthand(['-n', '--dart-format', p.join(dir.path, 'lib')]);
+    check(because: '${dry.stderr}', dry.exitCode).equals(0);
+    check(File(p.join(dir.path, 'lib', 'touched.dart')).readAsStringSync())
+        .equals(rawTouched);
+    check(File(p.join(dir.path, 'lib', 'fit.dart')).readAsStringSync())
+        .equals(unformattedSibling);
+
+    final run = shorthand([
+      '--dart-format',
+      '--format=json',
+      p.join(dir.path, 'lib'),
+    ]);
+    check(because: '${run.stderr}', run.exitCode).equals(0);
+    final decoded = jsonDecode(run.stdout as String) as Map<String, Object?>;
+    check(decoded['converted']).equals(1);
+    check(File(p.join(dir.path, 'lib', 'touched.dart')).readAsStringSync())
+        .equals(
+          "import 'fit.dart';\n\n"
+          'void main() {\n'
+          '  Fit f = .cover;\n'
+          '  print(f);\n'
+          '}\n',
+        );
+    check(File(p.join(dir.path, 'lib', 'fit.dart')).readAsStringSync())
+        .equals(unformattedSibling);
+  });
+
+  test('--no-persist-cache --explain reports cache not persisted', () {
+    final file = explainFixture();
+    final run = shorthand([
+      '-n',
+      '--explain',
+      '--no-persist-cache',
+      file.parent.path,
+    ]);
+    check(because: '${run.stderr}', run.exitCode).equals(0);
+    check(run.stderr as String).contains('note: cache not persisted');
+  });
 }
 
 /// A fresh `^3.10.0` package whose `lib/main.dart` has one convertible site

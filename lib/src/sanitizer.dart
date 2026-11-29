@@ -23,6 +23,7 @@ import 'package:glob/glob.dart';
 import 'package:package_config/package_config.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorthand_sanitizer/src/cache.dart';
+import 'package:yaml/yaml.dart';
 
 part 'collector.dart';
 part 'generated.dart';
@@ -116,6 +117,13 @@ final class Sanitizer({
   /// comparing the working tree (so uncommitted changes count). It must satisfy
   /// [isRevision], and combining it with [changed] throws an [ArgumentError].
   final String? since,
+
+  /// Persist analyzer summaries in the user cache directory across runs.
+  /// `false` writes nothing to disk and keeps the in-memory tier. A host
+  /// running [Sanitizer] across several isolates of one process should pass
+  /// `false`, because the `cache.bin` file lock is process-level and does not
+  /// exclude isolates of one process from each other.
+  final bool persistCache = true,
 }) {
   /// Creates a sanitizer; see [run].
   this {
@@ -162,6 +170,30 @@ final class Sanitizer({
   /// FlutterFire, intl, mockito, pigeon, protoc, slang).
   static bool isGenerated(String path) => _isGeneratedFile(path);
 
+  /// Discovers existing conventional root directories (`lib`, `bin`, `test`,
+  /// `example`, `tool`, `integration_test`, `benchmark`) in [workingDirectory]
+  /// (defaulting to the current directory) and under any Pub workspace members
+  /// declared in its `pubspec.yaml`.
+  ///
+  /// Throws an [ArgumentError] when [workingDirectory] does not exist, or a
+  /// [FormatException] when `pubspec.yaml` declares an invalid `workspace`.
+  static List<String> discoverRoots([String? workingDirectory]) {
+    if (workingDirectory != null && !Directory(workingDirectory).existsSync()) {
+      throw ArgumentError.value(
+        workingDirectory,
+        'workingDirectory',
+        'no such directory',
+      );
+    }
+    final base = workingDirectory ?? p.current;
+    final (:roots, :errors) = _discoverDefaultRoots(base);
+    if (errors.isNotEmpty) throw FormatException(errors.join('\n'));
+    if (workingDirectory == null) return roots;
+    return [
+      for (final rel in roots) p.normalize(p.join(workingDirectory, rel)),
+    ];
+  }
+
   /// Sanitizes every non-generated `.dart` file under [paths]
   /// (files or directories).
   ///
@@ -169,7 +201,13 @@ final class Sanitizer({
   /// directory nor a `.dart` file; a [StateError] when no Dart SDK is found
   /// (see [sdkPath]); a [GitException] when [since] names no revision, or
   /// [changed] or [since] is used outside a git repository or git fails.
-  Future<SanitizeResult> run(List<String> paths) {
+  Future<SanitizeResult> run(List<String> paths) =>
+      _runDetailed(paths).then((r) => r.result);
+
+  Future<({SanitizeResult result, CacheStats? cache})> _runDetailed(
+    List<String> paths, {
+    String? cacheDir,
+  }) {
     for (final path in paths) {
       if (switch (FileSystemEntity.typeSync(path)) {
             .directory => null,
@@ -196,15 +234,16 @@ final class Sanitizer({
             since: since,
           )
         : null;
-    return _run(paths, sdk, gitRealPaths, resolver);
+    return _run(paths, sdk, gitRealPaths, resolver, cacheDir: cacheDir);
   }
 
-  Future<SanitizeResult> _run(
+  Future<({SanitizeResult result, CacheStats? cache})> _run(
     List<String> paths,
     String sdk,
     Set<String>? gitRealPaths,
-    _PathResolver resolver,
-  ) async {
+    _PathResolver resolver, {
+    String? cacheDir,
+  }) async {
     final globs = {for (final e in excludes) e: Glob(e)};
     final matchedGlobs = <String>{};
     final cwd = resolver.real(p.current);
@@ -233,8 +272,8 @@ final class Sanitizer({
     );
     final matchedSkips = <String>{};
     try {
-      if (collected.isEmpty) return result;
-      await _runOn(
+      if (collected.isEmpty) return (result: result, cache: null);
+      final cache = await _runOn(
         collected,
         paths,
         sdk,
@@ -243,8 +282,9 @@ final class Sanitizer({
         matchedSkips,
         resolver,
         gitFiltered: gitRealPaths != null,
+        cacheDir: cacheDir,
       );
-      return result;
+      return (result: result, cache: cache);
     } finally {
       if (gitRealPaths == null) {
         result.unmatchedSkips.addAll(skips.difference(matchedSkips));
@@ -255,7 +295,7 @@ final class Sanitizer({
     }
   }
 
-  Future<void> _runOn(
+  Future<CacheStats> _runOn(
     List<String> collected,
     List<String> paths,
     String sdk,
@@ -264,6 +304,7 @@ final class Sanitizer({
     Set<String> matchedSkips,
     _PathResolver resolver, {
     required bool gitFiltered,
+    String? cacheDir,
   }) async {
     final overlay = OverlayResourceProvider(PhysicalResourceProvider.INSTANCE);
     final gate = _PackageGate(resolver);
@@ -274,7 +315,11 @@ final class Sanitizer({
     final ephemeral = collected.every(
       (f) => p.isWithin(tempRoot, f) || p.isWithin(tempReal, resolver.real(f)),
     );
-    final byteStore = openRunByteStore(persist: true, ephemeral: ephemeral);
+    final byteStore = openRunByteStore(
+      persist: persistCache,
+      ephemeral: ephemeral,
+      cacheDir: cacheDir,
+    );
     final collection = AnalysisContextCollectionImpl(
       includedPaths: [
         for (final root in roots)
@@ -552,6 +597,7 @@ final class Sanitizer({
       await collection.dispose();
       byteStore.finish();
     }
+    return byteStore.stats();
   }
 
   _UnitPlan _planUnit(
@@ -652,6 +698,16 @@ final class Sanitizer({
       '$container.${site.memberName}',
   ].where(skips.contains);
 }
+
+/// Runs [sanitizer] on [paths] and also reports its cache statistics;
+/// [cacheDir] persists to that directory even for temp-dir fixtures (tests
+/// only).
+// Kept out of lib/shorthand_sanitizer.dart so CacheStats stays internal.
+Future<({SanitizeResult result, CacheStats? cache})> runSanitizerDetailed(
+  Sanitizer sanitizer,
+  List<String> paths, {
+  String? cacheDir,
+}) => sanitizer._runDetailed(paths, cacheDir: cacheDir);
 
 ({String path, String error})? _unreadablePartContainer(
   AnalysisContext context,

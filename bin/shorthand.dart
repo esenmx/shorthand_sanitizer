@@ -6,19 +6,11 @@ import 'package:cli_util/cli_logging.dart';
 import 'package:glob/glob.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorthand_sanitizer/shorthand_sanitizer.dart';
-import 'package:yaml/yaml.dart';
+import 'package:shorthand_sanitizer/src/cache.dart' show CacheMode, CacheStats;
+import 'package:shorthand_sanitizer/src/sanitizer.dart'
+    show dartExecutablePath, defaultRoots, runSanitizerDetailed;
 
 const _version = '0.13.1';
-
-const _defaultRoots = [
-  'lib',
-  'bin',
-  'test',
-  'example',
-  'tool',
-  'integration_test',
-  'benchmark',
-];
 
 /// Exit code when a file the run should have processed was skipped.
 const _skippedExit = 65;
@@ -84,7 +76,17 @@ ArgParser _buildParser() {
       negatable: false,
       help:
           'Also list every site left prefixed, with the reason, each '
-          'generated file skipped, and the Dart SDK used.',
+          'generated file skipped, and the Dart SDK and cache used.',
+    )
+    ..addFlag(
+      'dart-format',
+      negatable: false,
+      help: 'Run dart format on the files modified by this run.',
+    )
+    ..addFlag(
+      'persist-cache',
+      defaultsTo: true,
+      help: 'Persist analyzer summaries in the user cache directory.',
     )
     ..addFlag(
       'set-exit-if-changed',
@@ -110,13 +112,13 @@ resolves to the same element, then prunes any import the dropped Type prefix
 orphaned. Files whose leading comment declares them generated are skipped;
 directory walks skip hidden directories and each package's build/.
 Default paths: every conventional root directory that exists
-(${_defaultRoots.join(', ')}).
+(${defaultRoots.join(', ')}).
 
 Exit codes: 0 done; 1 --set-exit-if-changed and a site converted; 64 usage
 error, or git could not answer --changed/--since; 65 a file was skipped
 (analysis errors, language version below 3.10, no package config, orphan part,
-unreadable or non-UTF-8 file, unreadable directory); 69 no Dart SDK; 74 a
-file could not be written.''';
+unreadable or non-UTF-8 file, unreadable directory); 69 no Dart SDK; 74 dart
+format failed, or a file could not be written.''';
 }
 
 Future<void> main(List<String> args) async {
@@ -167,13 +169,13 @@ Future<void> main(List<String> args) async {
 
   final paths = [...opts.rest];
   if (paths.isEmpty) {
-    final (:roots, :errors) = _discoverDefaultRoots();
-    if (errors.isNotEmpty) {
-      errors.forEach(stderr.writeln);
+    try {
+      paths.addAll(Sanitizer.discoverRoots());
+    } on FormatException catch (e) {
+      stderr.writeln(e.message);
       exitCode = 64;
       return;
     }
-    paths.addAll(roots);
     if (paths.isEmpty) {
       stderr.writeln('no conventional root directory found (see --help)');
       exit(64);
@@ -200,32 +202,45 @@ Future<void> main(List<String> args) async {
 
   final dryRun = opts.flag('dry-run');
   final json = opts.option('format') == 'json';
-  final Future<SanitizeResult> pending;
-  try {
-    pending = Sanitizer(
-      skips: skips.toSet(),
-      excludes: opts.multiOption('exclude'),
-      dryRun: dryRun,
-      skipGenerated: !opts.flag('include-generated'),
-      explain: explain,
-      allowErrors: opts.flag('allow-errors'),
-      analyzerExcludes: opts.flag('analyzer-excludes'),
-      changed: changed,
-      since: since,
-    ).run(paths);
-  } on GitException catch (e) {
-    stderr.writeln(e.message);
-    exitCode = 64;
-    return;
-  }
   // Piped stdout is the parseable report; the non-ANSI Progress fallback
   // prints its message there, so the spinner is TTY-only — and never over
   // JSON, which stays pure even on a terminal.
   final progress = !json && stdout.hasTerminal
       ? Logger.standard().progress('analyzing')
       : null;
-  final result = await pending;
-  progress?.finish(showTiming: true);
+  final ({SanitizeResult result, CacheStats? cache}) detailed;
+  var finished = false;
+  try {
+    detailed = await runSanitizerDetailed(
+      Sanitizer(
+        skips: skips.toSet(),
+        excludes: opts.multiOption('exclude'),
+        dryRun: dryRun,
+        skipGenerated: !opts.flag('include-generated'),
+        explain: explain,
+        allowErrors: opts.flag('allow-errors'),
+        analyzerExcludes: opts.flag('analyzer-excludes'),
+        changed: changed,
+        since: since,
+        persistCache: opts.flag('persist-cache'),
+      ),
+      paths,
+    );
+    progress?.finish(showTiming: true);
+    finished = true;
+  } on GitException catch (e) {
+    progress?.cancel();
+    finished = true;
+    stderr.writeln(e.message);
+    exitCode = 64;
+    return;
+  } finally {
+    if (!finished) progress?.cancel();
+  }
+  final result = detailed.result;
+  if (explain) {
+    stderr.writeln(_cacheNote(detailed.cache));
+  }
   if (!json) {
     for (final file in result.files) {
       stdout.writeln(_display(file.path));
@@ -240,6 +255,41 @@ Future<void> main(List<String> args) async {
     }
   }
   _warn(result, named: _namedFiles(opts.rest), explain: explain);
+  var formatFailed = false;
+  if (opts.flag('dart-format') && !dryRun) {
+    final modified = [
+      for (final f in result.files)
+        if (f.converted.isNotEmpty || f.removedImports > 0) f.path,
+    ];
+    if (modified.isNotEmpty) {
+      final ansi = Ansi(
+        stderr.supportsAnsiEscapes && stdioType(stderr) == .terminal,
+      );
+      final dartExe = dartExecutablePath(sdk);
+      for (var i = 0; i < modified.length; i += 200) {
+        final end = i + 200 < modified.length ? i + 200 : modified.length;
+        final chunk = modified.sublist(i, end);
+        try {
+          final fmt = await Process.run(dartExe, ['format', ...chunk]);
+          if (fmt.exitCode != 0) {
+            final msg = fmt.stderr.toString().trim();
+            stderr.writeln(
+              '${ansi.red}error:${ansi.none} dart format failed: '
+              '${msg.isEmpty ? 'exit code ${fmt.exitCode}' : msg}',
+            );
+            formatFailed = true;
+            break;
+          }
+        } on ProcessException catch (e) {
+          stderr.writeln(
+            '${ansi.red}error:${ansi.none} dart format failed: ${e.message}',
+          );
+          formatFailed = true;
+          break;
+        }
+      }
+    }
+  }
   if (json) {
     stdout.writeln(
       const JsonEncoder.withIndent('  ').convert(_json(result, dryRun)),
@@ -265,137 +315,28 @@ Future<void> main(List<String> args) async {
   }
   // Not exit(): it can cut off a large report still being flushed.
   exitCode = switch (result) {
-    _ when result.writeFailures.isNotEmpty => 74,
+    _ when result.writeFailures.isNotEmpty || formatFailed => 74,
     _ when result.hasSkips => _skippedExit,
     _ when opts.flag('set-exit-if-changed') && result.convertedCount > 0 => 1,
     _ => 0,
   };
 }
 
+String _cacheNote(CacheStats? cache) => switch (cache) {
+  null => 'note: cache unused',
+  CacheStats(mode: CacheMode.disk, :final path, :final hits, :final misses) =>
+    'note: cache $path ($hits hits, $misses misses)',
+  CacheStats(mode: CacheMode.notPersisted, :final hits, :final misses) =>
+    'note: cache not persisted (memory only: $hits hits, $misses misses)',
+  CacheStats(:final hits, :final misses) =>
+    'note: cache memory-only ($hits hits, $misses misses)',
+};
+
 /// Canonical paths of the files named on the command line.
 Set<String> _namedFiles(List<String> rest) => {
   for (final path in rest)
     if (FileSystemEntity.isFileSync(path)) p.normalize(p.absolute(path)),
 };
-
-/// Existing conventional roots in the current directory and under any Pub
-/// workspace members declared in `pubspec.yaml`.
-({List<String> roots, List<String> errors}) _discoverDefaultRoots() {
-  final roots = [
-    for (final d in _defaultRoots)
-      if (Directory(d).existsSync()) d,
-  ];
-  final (:members, :errors) = _workspaceMembers();
-  if (errors.isNotEmpty) return (roots: const [], errors: errors);
-  for (final member in members) {
-    for (final d in _defaultRoots) {
-      final candidate = p.normalize(p.join(member, d));
-      if (Directory(candidate).existsSync() &&
-          !roots.any(
-            (r) => p.equals(r, candidate) || p.isWithin(r, candidate),
-          )) {
-        roots.add(candidate);
-      }
-    }
-  }
-  return (roots: roots, errors: const []);
-}
-
-({List<String> members, List<String> errors}) _workspaceMembers() {
-  final pubspec = File('pubspec.yaml');
-  if (!pubspec.existsSync()) return (members: const [], errors: const []);
-  final String text;
-  try {
-    text = pubspec.readAsStringSync();
-  } on FileSystemException {
-    return (members: const [], errors: const []);
-  }
-  final List<String> declared;
-  try {
-    declared = _declaredWorkspaceMembers(text);
-  } on YamlException catch (e) {
-    return (members: const [], errors: ['$e']);
-  }
-  if (declared.isEmpty) return (members: const [], errors: const []);
-
-  List<String>? candidateDirs;
-  final members = <String>[];
-  final errors = <String>[];
-  for (final entry in declared) {
-    final posixEntry = entry.replaceAll(r'\', '/');
-    if (!RegExp(r'[*?\x5b{]').hasMatch(posixEntry)) {
-      if (Directory(entry).existsSync()) {
-        members.add(p.normalize(entry));
-      } else {
-        errors.add('workspace member "$entry" does not exist');
-      }
-      continue;
-    }
-    final Glob glob;
-    try {
-      glob = Glob(posixEntry, context: p.posix);
-    } on FormatException catch (e) {
-      errors.add('invalid workspace member glob "$entry": ${e.message}');
-      continue;
-    }
-    final allDirs = candidateDirs ??= _walkSubdirectories();
-    final matched = [
-      for (final rel in allDirs)
-        if (glob.matches(p.posix.joinAll(p.split(rel)))) rel,
-    ]..sort();
-    if (matched.isEmpty) {
-      errors.add('workspace member "$entry" matched no directory');
-    } else {
-      members.addAll(matched);
-    }
-  }
-  return (members: members, errors: errors);
-}
-
-/// The `workspace:` entries of a pubspec, as written. An empty `workspace:`
-/// declares none, as for pub.
-///
-/// Throws a [YamlException] when [text] is not YAML or `workspace` is not a
-/// list of strings.
-List<String> _declaredWorkspaceMembers(String text) {
-  final Object? doc = loadYaml(text, sourceUrl: .file('pubspec.yaml'));
-  if (doc is! YamlMap) return const [];
-  return switch (doc.nodes['workspace']) {
-    null || YamlScalar(value: null) => const [],
-    YamlList(:final nodes) when nodes.every((n) => n.value is String) => [
-      for (final n in nodes)
-        if (n.value case final String entry) entry,
-    ],
-    final node => throw YamlException(
-      '"workspace" must be a list of strings',
-      node.span,
-    ),
-  };
-}
-
-List<String> _walkSubdirectories() {
-  final result = <String>[];
-  final queue = <Directory>[.current];
-  while (queue.isNotEmpty) {
-    final dir = queue.removeLast();
-    final List<FileSystemEntity> children;
-    try {
-      children = dir.listSync(followLinks: false);
-    } on FileSystemException {
-      continue;
-    }
-    final isPkg = File(p.join(dir.path, 'pubspec.yaml')).existsSync();
-    for (final child in children) {
-      if (child is! Directory) continue;
-      final base = p.basename(child.path);
-      if (base.startsWith('.') || (isPkg && base == 'build')) continue;
-      final rel = p.normalize(p.relative(child.path));
-      result.add(rel);
-      queue.add(child);
-    }
-  }
-  return result;
-}
 
 /// Everything the run left undone or unmatched, on stderr. A file [named] on
 /// the command line and left alone is a request not met, so it is named too.
