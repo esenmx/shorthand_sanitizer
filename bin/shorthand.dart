@@ -10,7 +10,7 @@ import 'package:shorthand_sanitizer/src/cache.dart' show CacheMode, CacheStats;
 import 'package:shorthand_sanitizer/src/sanitizer.dart'
     show dartExecutablePath, defaultRoots, runSanitizerDetailed;
 
-const _version = '0.13.1';
+const _version = '0.14.0';
 
 /// Exit code when a file the run should have processed was skipped.
 const _skippedExit = 65;
