@@ -19,17 +19,20 @@ String? sdkPath() {
   final exeSdk = p.dirname(p.dirname(Platform.resolvedExecutable));
   if (_isDartSdk(exeSdk)) return _cachedSdkPath = exeSdk;
 
-  final which = _dartOnPath();
-  if (which == null) return null;
-  final String resolved;
-  try {
-    resolved = File(which).resolveSymbolicLinksSync();
-  } on FileSystemException {
-    return null;
-  }
-  final bin = p.dirname(resolved);
-  for (final candidate in [p.join(bin, 'cache', 'dart-sdk'), p.dirname(bin)]) {
-    if (_isDartSdk(candidate)) return _cachedSdkPath = candidate;
+  for (final which in _dartPathsOnPath()) {
+    final String resolved;
+    try {
+      resolved = File(which).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      continue;
+    }
+    final bin = p.dirname(resolved);
+    for (final candidate in [
+      p.join(bin, 'cache', 'dart-sdk'),
+      p.dirname(bin),
+    ]) {
+      if (_isDartSdk(candidate)) return _cachedSdkPath = candidate;
+    }
   }
   return null;
 }
@@ -39,17 +42,25 @@ bool _isDartSdk(String dir) =>
     File(p.join(dir, 'version')).existsSync() &&
     Directory(p.join(dir, 'lib', '_internal')).existsSync();
 
-/// `where` lists every match, with CRLF line endings.
-String? _dartOnPath() {
-  final ProcessResult lookup;
+/// `where` lists every match, with CRLF line endings; POSIX tries `which -a`
+/// first and falls back to `which` when `-a` is unsupported.
+List<String> _dartPathsOnPath() {
+  ProcessResult lookup;
   try {
-    lookup = Process.runSync(Platform.isWindows ? 'where' : 'which', ['dart']);
+    if (Platform.isWindows) {
+      lookup = Process.runSync('where', ['dart']);
+    } else {
+      lookup = Process.runSync('which', ['-a', 'dart']);
+      if (lookup.exitCode != 0) {
+        lookup = Process.runSync('which', ['dart']);
+      }
+    }
   } on ProcessException {
-    return null;
+    return const [];
   }
-  if (lookup.exitCode != 0) return null;
-  for (final line in LineSplitter.split(lookup.stdout.toString())) {
-    if (line.trim() case final path when path.isNotEmpty) return path;
-  }
-  return null;
+  if (lookup.exitCode != 0) return const [];
+  return [
+    for (final line in LineSplitter.split(lookup.stdout.toString()))
+      if (line.trim() case final path when path.isNotEmpty) path,
+  ];
 }
