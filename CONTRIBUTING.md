@@ -15,6 +15,7 @@
    ```
 
 <!-- rules: start (generated, do not edit) -->
+
 ## Rules
 
 These hold for every change, whoever or whatever writes it.
@@ -66,4 +67,5 @@ A callback or name does what it says, or it doesn't exist.
   the top if missing. Never edit `version:`, tag or publish: the maintainer
   releases.
 - Secrets never go in git.
+
 <!-- rules: end -->

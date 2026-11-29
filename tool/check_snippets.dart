@@ -25,12 +25,24 @@ const List<String> _fragmentLints = [
 ];
 
 final RegExp _declaration = RegExp(
-  '^(import |export |library|part |class |abstract |base |final class |'
-  'sealed |interface |mixin |extension |enum |typedef |@|void main|'
-  'Future<void> main)',
+  '^(import |export |library[ ;]|part |class |abstract |base |final class |'
+  r'sealed |interface |mixin |extension |enum |typedef |@|void main\(|'
+  r'Future<void> main\(|([\w<>?, ]+ )?(get|set) \w)',
 );
 
-final RegExp _variable = RegExp('^(final |const |var |late )');
+final RegExp _function = RegExp(
+  r'^(?!(return|await|yield|throw|assert|if|for|while|switch|do|else|try)\b)'
+  r'[\w<>?, ]+ (get |set )?\w+\s*(\(.*\)\s*(async\*?|sync\*)?\s*)?(=>|\{)',
+);
+
+final RegExp _variable = RegExp(
+  '^(final |const |var |late |'
+  r'(?!(return|await|yield|throw)\b)[\w<>?, ]+ \w+ = )',
+);
+
+final RegExp _await = RegExp(r'\bawait\b');
+
+final RegExp _fenceOpen = RegExp(r'^\s*(`{3,}|~{3,})\s*dart(\s.*)?$');
 
 final class _Snippet(
   final String file,
@@ -49,13 +61,26 @@ _Rendered _render(_Snippet snippet, List<String> imports) {
   final hasDeclarations = snippet.lines.any(_declaration.hasMatch);
   final declarations = <int>[];
   final statements = <int>[];
+  bool atColumnZero(String line) =>
+      line.isNotEmpty && !line.startsWith(RegExp(r'\s'));
   var inDeclaration = false;
+  // Once a statement with `await` stays in the body, later functions and
+  // variables may use its local, so they stay in the body too.
+  var awaited = false;
   for (final (i, line) in snippet.lines.indexed) {
-    final atColumnZero = line.isNotEmpty && !line.startsWith(RegExp(r'\s'));
-    if (atColumnZero && !line.startsWith(RegExp(r'[})\]]'))) {
+    if (atColumnZero(line) && !line.startsWith(RegExp(r'[})\]]'))) {
+      final statement = [
+        line,
+        ...snippet.lines.skip(i + 1).takeWhile((l) => !atColumnZero(l)),
+      ];
+      final hasAwait = statement.any(_await.hasMatch);
       inDeclaration =
           _declaration.hasMatch(line) ||
-          (hasDeclarations && _variable.hasMatch(line));
+          (hasDeclarations &&
+              !awaited &&
+              (_function.hasMatch(line) ||
+                  (_variable.hasMatch(line) && !hasAwait)));
+      awaited = awaited || (!inDeclaration && hasAwait);
     }
     (inDeclaration ? declarations : statements).add(i);
   }
@@ -70,7 +95,9 @@ _Rendered _render(_Snippet snippet, List<String> imports) {
   }
 
   for (final uri in imports) {
-    if (!snippet.lines.any((l) => l.contains("'$uri'"))) {
+    if (!snippet.lines.any(
+      (l) => l.contains("'$uri'") || l.contains('"$uri"'),
+    )) {
       emit("import '$uri';", -1);
     }
   }
@@ -97,6 +124,9 @@ Future<void> main(List<String> args) async {
         imports.add(args[++i]);
       case '--dep' when i + 1 < args.length:
         deps.add(args[++i]);
+      case '--import' || '--dep':
+        stderr.writeln('${args[i]} needs a value\n\n$_usage');
+        exit(64);
       case '-h' || '--help':
         stdout.writeln(_usage);
         return;
@@ -170,12 +200,14 @@ Future<void> main(List<String> args) async {
   for (final file in files) {
     final lines = File(file).readAsLinesSync();
     for (var i = 0; i < lines.length; i++) {
-      if (lines[i].trim() != '```dart') {
+      final fence = _fenceOpen.firstMatch(lines[i])?.group(1);
+      if (fence == null) {
         continue;
       }
+      final close = RegExp('^$fence${fence[0]}*\$');
       final start = i;
       final body = <String>[];
-      for (i++; i < lines.length && lines[i].trim() != '```'; i++) {
+      for (i++; i < lines.length && !close.hasMatch(lines[i].trim()); i++) {
         body.add(lines[i]);
       }
       final previous = lines
