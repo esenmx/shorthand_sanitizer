@@ -32,19 +32,23 @@ const _changedOnDisk = 'changed on disk since it was analyzed';
 /// replaced. A file this user may not write (another owner, an ACL) is refused
 /// too: a rename would replace it regardless.
 ///
-/// Each new text and each original's bytes go to hidden sibling files first, so
-/// a failure while writing touches no original, and undoing a replacement is
-/// one more rename, which a full disk cannot fail. Returns the file that failed
-/// and why, or null when every file was replaced. A process killed while this
-/// runs leaves its sibling files behind, and between renames leaves some files
-/// replaced: each rename is atomic, the set is not, and a backup can then be
-/// the only copy of an original. An edit in the instant between the check and
-/// the rename is still lost.
+/// Each new text goes to a hidden sibling file first, and when replacing more
+/// than one file each original's bytes also go to a hidden backup sibling, so a
+/// failure while writing touches no original and undoing a multi-file
+/// replacement is one more rename, which a full disk cannot fail. A single
+/// file is replaced by one atomic rename with no backup; backups exist only
+/// when several files are replaced together. Returns the file that failed and
+/// why, or null when every file was replaced. A process killed while this runs
+/// leaves its sibling files behind, and between multi-file renames leaves some
+/// files replaced: each rename is atomic, the set is not, and a backup can then
+/// be the only copy of an original. An edit in the instant between the check
+/// and the rename is still lost.
 ({String path, String error})? replaceFiles(
   Map<String, ({String analyzed, String text})> units, {
   void Function(String from, String to) rename = _rename,
   void Function(String path, List<int> bytes) write = _write,
 }) {
+  final needsBackup = units.length > 1;
   final siblings = <String>{};
   String stage(String target, int mode, String group, List<int> bytes) {
     final sibling = _createSibling(target);
@@ -71,7 +75,7 @@ const _changedOnDisk = 'changed on disk since it was analyzed';
           String target,
           String analyzed,
           String fresh,
-          String backup,
+          String? backup,
         })
       >[];
   final replaced = <({String target, String backup})>[];
@@ -85,6 +89,9 @@ const _changedOnDisk = 'changed on disk since it was analyzed';
       }
       final target = File(path).resolveSymbolicLinksSync();
       final original = File(target).readAsBytesSync();
+      if (utf8.decode(original, allowMalformed: true) != analyzed) {
+        return (path: path, error: _changedOnDisk);
+      }
       File(target).openSync(mode: .append).closeSync();
       if (original.isNotEmpty && File(target).lengthSync() == 0) {
         _deleteIfPresent(target);
@@ -101,7 +108,7 @@ const _changedOnDisk = 'changed on disk since it was analyzed';
         target: target,
         analyzed: analyzed,
         fresh: stage(target, mode, group, encoded),
-        backup: stageBackup(target, mode, group, original),
+        backup: needsBackup ? stageBackup(target, mode, group, original) : null,
       ));
     }
     for (final (:path, :target, :analyzed, fresh: _, backup: _) in staged) {
@@ -114,7 +121,9 @@ const _changedOnDisk = 'changed on disk since it was analyzed';
     for (final (:path, :target, analyzed: _, :fresh, :backup) in staged) {
       current = path;
       rename(fresh, target);
-      replaced.add((target: target, backup: backup));
+      if (backup != null) {
+        replaced.add((target: target, backup: backup));
+      }
     }
     return null;
   } on FileSystemException catch (e) {

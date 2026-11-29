@@ -321,10 +321,15 @@ void main() {
 
   group('staging', () {
     test('a kill while staging a backup leaves no backup to restore', () {
-      final dir = fixture('write_kill_staging', {'lib/a.dart': _site});
-      final file = File(p.join(dir.path, 'lib', 'a.dart'));
+      final dir = fixture('write_kill_staging', {
+        'lib/a.dart': _site,
+        'lib/b.dart': _site,
+      });
+      final fileA = File(p.join(dir.path, 'lib', 'a.dart'));
+      final fileB = File(p.join(dir.path, 'lib', 'b.dart'));
       final original = 'enum Fit { a }\n${'// padding\n' * 200}';
-      file.writeAsStringSync(original);
+      fileA.writeAsStringSync(original);
+      fileB.writeAsStringSync(original);
       write(dir, 'kill.dart', '''
 import 'dart:io';
 import 'package:shorthand_sanitizer/src/sanitizer.dart';
@@ -332,7 +337,8 @@ import 'package:shorthand_sanitizer/src/sanitizer.dart';
 void main(List<String> args) {
   var writes = 0;
   replaceFiles({
-    args[0]: (analyzed: File(args[0]).readAsStringSync(), text: 'new'),
+    args[0]: (analyzed: File(args[0]).readAsStringSync(), text: 'new a'),
+    args[1]: (analyzed: File(args[1]).readAsStringSync(), text: 'new b'),
   }, write: (path, bytes) {
     if (++writes == 2) {
       File(path).writeAsBytesSync(bytes.sublist(0, bytes.length ~/ 2), flush: true);
@@ -346,17 +352,45 @@ void main(List<String> args) {
       final killed = Process.runSync(Platform.resolvedExecutable, [
         '--packages=${p.absolute('.dart_tool/package_config.json')}',
         p.join(dir.path, 'kill.dart'),
-        file.path,
+        fileA.path,
+        fileB.path,
       ]);
       check(because: '${killed.stderr}', killed.exitCode).not(.it()..equals(0));
 
-      check(file.readAsStringSync()).equals(original);
+      check(fileA.readAsStringSync()).equals(original);
+      check(fileB.readAsStringSync()).equals(original);
       final names = [
-        for (final e in file.parent.listSync()) p.basename(e.path),
+        for (final e in fileA.parent.listSync()) p.basename(e.path),
       ];
       check(names.where((n) => n.endsWith('.shorthand-backup'))).isEmpty;
       check(names.where((n) => n.endsWith('.shorthand-tmp'))).length.equals(2);
     }, testOn: '!windows');
+
+    test('a single-file replace stages once and leaves no backup', () {
+      final dir = tempDir('write_single_unit');
+      final file = File(p.join(dir.path, 'a.dart'))..writeAsStringSync('old');
+      var writes = 0;
+
+      final failure = replaceFiles(
+        {file.path: (analyzed: 'old', text: 'new')},
+        write: (path, bytes) {
+          writes++;
+          check(
+            dir
+                .listSync()
+                .map((e) => p.basename(e.path))
+                .where((n) => n.endsWith('.shorthand-backup')),
+          ).isEmpty;
+          File(path).writeAsBytesSync(bytes, flush: true);
+        },
+      );
+
+      check(failure).isNull;
+      check(writes).equals(1);
+      check(file.readAsStringSync()).equals('new');
+      check(dir.listSync().map((e) => p.basename(e.path)))
+          .deepEquals(['a.dart']);
+    });
 
     test('a stale backup is never overwritten by a reused pid', () {
       final dir = tempDir('write_stale');
@@ -395,7 +429,7 @@ void main(List<String> args) {
         );
 
         check(failure).isNull;
-        check(seen).deepEquals([private, private]);
+        check(seen).deepEquals([private]);
         check(_mode(file.path)).equals(mode);
       }, testOn: '!windows');
     }
@@ -456,7 +490,7 @@ void main(List<String> args) {
       );
 
       check(failure).isNull;
-      check(seen).deepEquals(['644', '644']);
+      check(seen).deepEquals(['644']);
       check(file.readAsStringSync()).equals('new');
       check(_mode(file.path)).equals('444');
     }, testOn: 'mac-os');
@@ -523,10 +557,49 @@ void main(List<String> args) {
         );
 
         check(failure).isNull;
-        check(seen).deepEquals([group, group]);
+        check(seen).deepEquals([group]);
         check(file.readAsStringSync()).equals('new');
         check(_group(file.path)).equals(group);
         check(_mode(file.path)).equals('640');
+      });
+
+      test('lands on fresh and backup siblings in a multi-unit write', () {
+        final dir = tempDir('write_multi_group');
+        final group = otherGroup(dir);
+        if (group == null) {
+          markTestSkipped('this user has only one group');
+          return;
+        }
+        final fileA = File(p.join(dir.path, 'a.dart'))
+          ..writeAsStringSync('old a');
+        final fileB = File(p.join(dir.path, 'b.dart'))
+          ..writeAsStringSync('old b');
+        for (final f in [fileA, fileB]) {
+          Process.runSync('chgrp', [group, f.path]);
+          _chmod('640', f.path);
+        }
+        final seenModes = <String>[];
+        final seenGroups = <String>[];
+
+        final failure = replaceFiles(
+          {
+            fileA.path: (analyzed: 'old a', text: 'new a'),
+            fileB.path: (analyzed: 'old b', text: 'new b'),
+          },
+          write: (path, bytes) {
+            seenModes.add(_mode(path));
+            seenGroups.add(_group(path));
+            File(path).writeAsBytesSync(bytes, flush: true);
+          },
+        );
+
+        check(failure).isNull;
+        check(seenModes).deepEquals(['640', '640', '640', '640']);
+        check(seenGroups).deepEquals([group, group, group, group]);
+        for (final f in [fileA, fileB]) {
+          check(_group(f.path)).equals(group);
+          check(_mode(f.path)).equals('640');
+        }
       });
 
       Directory groupFixture(String name, String group, String mode) {
