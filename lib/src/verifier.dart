@@ -973,24 +973,6 @@ String _describe(Diagnostic d) =>
 String _sentence(String message) =>
     message.endsWith('.') ? message.substring(0, message.length - 1) : message;
 
-bool _hoistElementsMatch(
-  List<String?> expected,
-  List<_HoistExprSig>? actual,
-  Set<int>? activeShorthandOffsets,
-) {
-  if (actual == null || actual.length != expected.length) return false;
-  for (var i = 0; i < expected.length; i++) {
-    final (:sig, :shorthandOffset) = actual[i];
-    if (shorthandOffset != null &&
-        activeShorthandOffsets != null &&
-        activeShorthandOffsets.contains(shorthandOffset)) {
-      continue;
-    }
-    if (sig != expected[i]) return false;
-  }
-  return true;
-}
-
 final class _ShorthandIndex extends RecursiveAstVisitor<void> {
   final byOffset = <int, _ResolvedShorthand>{};
   final literalTypesByBracket = <int, String?>{};

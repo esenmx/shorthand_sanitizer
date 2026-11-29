@@ -27,10 +27,13 @@ import 'package:glob/glob.dart';
 import 'package:package_config/package_config.dart';
 import 'package:path/path.dart' as p;
 
+part 'collector.dart';
 part 'generated.dart';
+part 'hoist.dart';
 part 'imports.dart';
 part 'models.dart';
 part 'sdk.dart';
+part 'type_keys.dart';
 part 'verifier.dart';
 part 'viability.dart';
 part 'workspace.dart';
