@@ -4,28 +4,31 @@ part of 'sanitizer.dart';
 /// Windows, where package-config roots keep their case.
 String _canonical(String path) => p.normalize(p.absolute(path));
 
-final _realCache = <String, String>{};
-
-/// [path] with symlinks resolved, for deciding membership only: a path
+/// Per-run memoised symlink resolution, for deciding membership only: a path
 /// through a link (macOS `/tmp` and `/var` are links) and the real one must
 /// match, while reports keep the path as given.
-String _real(String path) {
-  if (_realCache[path] case final cached?) return cached;
-  try {
-    return _realCache[path] = File(path).resolveSymbolicLinksSync();
-  } on FileSystemException {
-    return path;
+final class _PathResolver() {
+  final _cache = <String, String>{};
+
+  String real(String path) {
+    if (_cache[path] case final cached?) return cached;
+    try {
+      return _cache[path] = File(path).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return path;
+    }
   }
 }
 
 /// Which package a file belongs to, and whether the analyzer was handed that
 /// package's own config. One per [Sanitizer.run]; lookups are memoised.
-final class _PackageGate() {
+final class _PackageGate(final _PathResolver _resolver) {
   final _roots = <String, String?>{};
   final _configs = <String, PackageConfig?>{};
 
   String? rootOf(String file) =>
-      _rootOfDir(p.dirname(file)) ?? _rootOfDir(p.dirname(_real(file)));
+      _rootOfDir(p.dirname(file)) ??
+      _rootOfDir(p.dirname(_resolver.real(file)));
 
   String? _rootOfDir(String dir) {
     if (_roots.containsKey(dir)) return _roots[dir];
@@ -46,10 +49,14 @@ final class _PackageGate() {
     if (packagesFile == null) return false;
     final config = await _configOf(packagesFile.path);
     final pkg =
-        config?.packageOf(.file(file)) ?? config?.packageOf(.file(_real(file)));
+        config?.packageOf(.file(file)) ??
+        config?.packageOf(.file(_resolver.real(file)));
     return pkg != null &&
         (p.equals(_canonical(p.fromUri(pkg.root)), root) ||
-            p.equals(_real(p.fromUri(pkg.root)), _real(root)));
+            p.equals(
+              _resolver.real(p.fromUri(pkg.root)),
+              _resolver.real(root),
+            ));
   }
 
   Future<PackageConfig?> _configOf(String path) async {
@@ -85,6 +92,7 @@ List<String> _collectFiles(
   String? Function(String path) excludedBy,
   SanitizeResult result, {
   required bool skipGenerated,
+  required _PathResolver resolver,
   Set<String>? gitRealPaths,
 }) {
   // Keyed by real path: one file reached through a symlink and directly
@@ -93,7 +101,7 @@ List<String> _collectFiles(
   final seen = <String>{};
   void consider(String path) {
     final canon = _canonical(path);
-    final resolved = _real(canon);
+    final resolved = resolver.real(canon);
     if (!seen.add(resolved)) return;
     if (excludedBy(canon) case final reason?) {
       if (gitRealPaths == null || gitRealPaths.contains(resolved)) {
@@ -155,26 +163,59 @@ ProcessResult _git(List<String> args) {
 
 /// Discovers `.dart` files modified, staged, or untracked in git (or changed
 /// since [since] when non-null) across the repositories containing [paths],
-/// returning their `_real(...)` paths.
+/// returning their `resolver.real(...)` paths.
 ///
 /// Throws a [GitException] when a target path is not inside a git repository,
 /// [since] names no revision, or a git command fails.
 Set<String> _discoverGitChangedFiles({
   required List<String> paths,
+  required _PathResolver resolver,
   String? since,
 }) {
   final probeTargets = paths.isEmpty ? [p.current] : paths;
   final repoRoots = <String>{};
+  final knownRealRoots = <String>[];
+
+  bool isCoveredByKnownRoot(String dir) {
+    final dirReal = resolver.real(dir);
+    for (final rootReal in knownRealRoots) {
+      if (!p.equals(dirReal, rootReal) && !p.isWithin(rootReal, dirReal)) {
+        continue;
+      }
+      var cur = dirReal;
+      var hasNestedGit = false;
+      while (!p.equals(cur, rootReal)) {
+        if (FileSystemEntity.typeSync(
+              p.join(cur, '.git'),
+              followLinks: false,
+            ) !=
+            .notFound) {
+          hasNestedGit = true;
+          break;
+        }
+        final parent = p.dirname(cur);
+        if (parent == cur) break;
+        cur = parent;
+      }
+      if (!hasNestedGit) return true;
+    }
+    return false;
+  }
+
   for (final target in probeTargets) {
     final canon = _canonical(target);
     final dir = FileSystemEntity.isDirectorySync(canon)
         ? canon
         : p.dirname(canon);
+    if (isCoveredByKnownRoot(dir)) continue;
     final top = _git(['-C', dir, 'rev-parse', '--show-toplevel']);
     if (top.exitCode != 0) {
       throw GitException('not a git repository: $target');
     }
-    repoRoots.add(_canonical(top.stdout.toString().trim()));
+    final root = _canonical(top.stdout.toString().trim());
+    if (repoRoots.add(root)) {
+      knownRealRoots.add(resolver.real(root));
+    }
   }
 
   final realPaths = <String>{};
@@ -238,7 +279,7 @@ Set<String> _discoverGitChangedFiles({
         if (rel.isEmpty || !rel.endsWith('.dart')) continue;
         final full = _canonical(p.join(repoRoot, rel));
         if (File(full).existsSync()) {
-          realPaths.add(_real(full));
+          realPaths.add(resolver.real(full));
         }
       }
     }

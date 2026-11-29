@@ -1575,6 +1575,69 @@ $calls
     },
   );
 
+  test(
+    'keeps innocent sites when an interacting pair introduces a diagnostic',
+    () async {
+      final pkg = fixture('interacting_pair', {});
+      final file = write(pkg, 'lib/main.dart', '''
+enum E { a, b }
+typedef _T = E;
+
+void main() {
+  E c = E.a;
+  E x = _T.a;
+  E y = _T.b;
+  print([c, x, y]);
+}
+''');
+      final res = await Sanitizer(explain: true).run([file.path]);
+      check(res.convertedCount).equals(2);
+      final out = file.readAsStringSync();
+      check(out).contains('E c = .a;');
+      final convertedTypedef =
+          (out.contains('E x = .a;') ? 1 : 0) +
+          (out.contains('E y = .b;') ? 1 : 0);
+      check(convertedTypedef).equals(1);
+      check(res.files.single.kept).length.equals(1);
+    },
+  );
+
+  test(
+    'recovers innocent wave sibling and keeps interacting partner when trial '
+    'has a culprit',
+    () async {
+      final pkg = fixture('culprit_recover_wave', {});
+      final file = write(pkg, 'lib/main.dart', '''
+enum E { a, b }
+typedef _T = E;
+
+class Box<T> {
+  const Box();
+  static Box<T> of<T>(T v) => Box<T>();
+}
+
+void pair(Box<num> b, E d) {}
+
+void main() {
+  E c = E.a;
+  E a = _T.a;
+  pair(Box.of<int>(1), E.b);
+  E b = _T.b;
+  print([c, a, b]);
+}
+''');
+      final res = await Sanitizer(explain: true).run([file.path]);
+      check(res.convertedCount).equals(3);
+      final out = file.readAsStringSync();
+      check(out)
+        ..contains('E c = .a;')
+        ..contains('pair(Box.of<int>(1), .b);')
+        ..contains('E b = .b;')
+        ..contains('E a = _T.a;');
+      check(res.files.single.kept).any(.it()..startsWith('13: _T.a kept: '));
+    },
+  );
+
   group('library-batched multi-part engine', () {
     test(
       'batches library and multiple parts in one pass and prunes shared import',
@@ -1908,6 +1971,122 @@ Fit f() => Fit.cover;
       check([for (final f in result.files) p.basename(f.path)])
           .deepEquals(['staged.dart']);
     });
+
+    test('deduplicates rev-parse across multiple paths in one repo', () {
+      final dir = repo('git_mono', {
+        'lib/a/a.dart': 'enum Fit { cover }\nFit f() => Fit.cover;\n',
+        'lib/b/b.dart': 'enum Fit { cover }\nFit g() => Fit.cover;\n',
+      });
+      write(
+        dir,
+        'lib/a/a.dart',
+        'enum Fit { cover, contain }\nFit f() => Fit.cover;\n',
+      );
+      write(
+        dir,
+        'lib/b/b.dart',
+        'enum Fit { cover, contain }\nFit g() => Fit.cover;\n',
+      );
+
+      final realGit = Process.runSync('which', [
+        'git',
+      ]).stdout.toString().trim();
+      final bin = tempDir('fake_git_bin');
+      final log = File(p.join(bin.path, 'rev_parse.log'));
+      final wrapper = File(p.join(bin.path, 'git'))
+        ..writeAsStringSync('''
+#!/bin/sh
+for arg in "\$@"; do
+  if [ "\$arg" = "--show-toplevel" ]; then
+    echo "\$*" >> "${log.path}"
+    break
+  fi
+done
+exec "$realGit" "\$@"
+''');
+      Process.runSync('chmod', ['755', wrapper.path]);
+
+      final run = shorthand(
+        [
+          '-n',
+          '--changed',
+          p.join(dir.path, 'lib', 'a'),
+          p.join(dir.path, 'lib', 'b'),
+        ],
+        cwd: dir.path,
+        environment: {'PATH': '${bin.path}:${Platform.environment['PATH']}'},
+      );
+      check(because: '${run.stderr}', run.exitCode).equals(0);
+      check(run.stdout as String).contains('would convert 2 site(s)');
+      check(log.readAsLinesSync()).length.equals(1);
+    }, testOn: '!windows');
+
+    test('discovers modified files inside a nested git repository', () async {
+      final outer = repo('git_outer', {
+        'lib/a.dart': 'enum Fit { cover }\nFit f() => Fit.cover;\n',
+      });
+      final nestedSub = Directory(p.join(outer.path, 'vendor', 'sub'))
+        ..createSync(recursive: true);
+      write(
+        nestedSub,
+        'pubspec.yaml',
+        'name: git_sub\nenvironment:\n  sdk: ^3.10.0\n',
+      );
+      write(
+        nestedSub,
+        'lib/b.dart',
+        'enum Fit { cover }\nFit g() => Fit.cover;\n',
+      );
+      pubGetIn(nestedSub.path);
+      for (final args in [
+        ['init'],
+        ['config', 'user.email', 'test@example.com'],
+        ['config', 'user.name', 'Test'],
+        ['add', '.'],
+        ['commit', '-m', 'init'],
+      ]) {
+        git(nestedSub, args);
+      }
+      write(
+        nestedSub,
+        'lib/b.dart',
+        'enum Fit { cover, contain }\nFit g() => Fit.contain;\n',
+      );
+
+      final result = await Sanitizer(
+        changed: true,
+        dryRun: true,
+      ).run([p.join(outer.path, 'lib'), p.join(nestedSub.path, 'lib')]);
+      check([for (final f in result.files) p.basename(f.path)])
+          .deepEquals(['b.dart']);
+    });
+
+    test(
+      'discovers modified files when a subdir is a symlink to another repo',
+      () async {
+        final outer = repo('git_sym_outer', {
+          'lib/a.dart': 'enum Fit { cover }\nFit f() => Fit.cover;\n',
+        });
+        final other = repo('git_sym_other', {
+          'lib/x.dart': 'enum Fit { cover }\nFit g() => Fit.cover;\n',
+        });
+        write(
+          other,
+          'lib/x.dart',
+          'enum Fit { cover, contain }\nFit g() => Fit.contain;\n',
+        );
+        Link(p.join(outer.path, 'lib', 'linked'))
+            .createSync(p.join(other.path, 'lib'));
+
+        final result = await Sanitizer(
+          changed: true,
+          dryRun: true,
+        ).run([p.join(outer.path, 'lib'), p.join(outer.path, 'lib', 'linked')]);
+        check([for (final f in result.files) p.basename(f.path)])
+            .deepEquals(['x.dart']);
+      },
+      testOn: '!windows',
+    );
   });
 
   group('untyped collection hoisting', () {

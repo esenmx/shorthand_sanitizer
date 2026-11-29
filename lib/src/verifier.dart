@@ -15,6 +15,7 @@ final class _LibrarySanitizer({
   required final AnalysisContext context,
   required final OverlayResourceProvider overlay,
   required final RunByteStore byteStore,
+  required final _PathResolver resolver,
   required final ResolvedLibraryResult library,
   required final List<_UnitPlan> unitPlans,
   required final bool dryRun,
@@ -257,19 +258,47 @@ final class _LibrarySanitizer({
         ], savePartners: true);
         continue;
       }
-      for (var round = 0; round < 3 && _active.isNotEmpty; round++) {
-        _active = await _largestClean(_active);
-        if (_active.isEmpty) break;
-        final confirm = await _attempt(_active);
-        if (confirm == null) return false;
-        if (confirm.isClean) {
-          _accept(confirm);
-          break;
-        }
+      final (:set, :clean) = await _largestClean(_active, initialAttempt: a);
+      if (set.isEmpty || clean != null) {
+        _active = set;
+        if (clean != null) _accept(clean);
+        return true;
       }
-      return true;
+      if (set.length < _active.length) {
+        _active = set;
+        continue;
+      }
+      final chunks = _chunksOf(set);
+      if (chunks.length < 2) {
+        _dropped.addAll(set);
+        _active = const [];
+        continue;
+      }
+      final mid = chunks.length ~/ 2;
+      _dropped.addAll(chunks.sublist(0, mid).expand((c) => c));
+      _active = chunks.sublist(mid).expand((c) => c).toList();
     }
     return true;
+  }
+
+  List<List<_Candidate>> _chunksOf(List<_Candidate> set) {
+    final chunks = <List<_Candidate>>[];
+    final byHoist = <_LiteralHoist, List<_Candidate>>{};
+    for (final c in set) {
+      if (c.hoist case final h?) {
+        final group = byHoist[h];
+        if (group == null) {
+          final fresh = [c];
+          byHoist[h] = fresh;
+          chunks.add(fresh);
+        } else {
+          group.add(c);
+        }
+      } else {
+        chunks.add([c]);
+      }
+    }
+    return chunks;
   }
 
   List<_Candidate> _pruneLonelyHoists(
@@ -296,12 +325,17 @@ final class _LibrarySanitizer({
   }
 
   /// Largest subset of [rawSet] that verifies clean.
-  Future<List<_Candidate>> _largestClean(List<_Candidate> rawSet) async {
+  Future<({List<_Candidate> set, _Attempt? clean})> _largestClean(
+    List<_Candidate> rawSet, {
+    _Attempt? initialAttempt,
+  }) async {
     final set = _pruneLonelyHoists(rawSet);
-    if (set.isEmpty) return set;
-    final a = await _attempt(set);
-    if (a == null) return const [];
-    if (a.isClean) return set;
+    if (set.isEmpty) return (set: set, clean: null);
+    final a = set.length == rawSet.length && initialAttempt != null
+        ? initialAttempt
+        : await _attempt(set);
+    if (a == null) return (set: const <_Candidate>[], clean: null);
+    if (a.isClean) return (set: set, clean: a);
     final firstHoist = set.first.hoist;
     final singleHoist =
         firstHoist != null && set.every((c) => identical(c.hoist, firstHoist));
@@ -311,30 +345,20 @@ final class _LibrarySanitizer({
           _why[c] = 'introduces $stray';
         }
       }
-      return const [];
+      return (set: const <_Candidate>[], clean: null);
     }
-    if (singleHoist) return await _largestCleanSingleHoist(set, a.stray);
-    final chunks = <List<_Candidate>>[];
-    final byHoist = <_LiteralHoist, List<_Candidate>>{};
-    for (final c in set) {
-      if (c.hoist case final h?) {
-        final group = byHoist[h];
-        if (group == null) {
-          final fresh = [c];
-          byHoist[h] = fresh;
-          chunks.add(fresh);
-        } else {
-          group.add(c);
-        }
-      } else {
-        chunks.add([c]);
-      }
+    if (singleHoist) {
+      return (set: await _largestCleanSingleHoist(set, a.stray), clean: null);
     }
+    final chunks = _chunksOf(set);
     final mid = chunks.length ~/ 2;
-    return [
-      ...await _largestClean([for (final ch in chunks.sublist(0, mid)) ...ch]),
-      ...await _largestClean([for (final ch in chunks.sublist(mid)) ...ch]),
-    ];
+    final left = await _largestClean([
+      for (final ch in chunks.sublist(0, mid)) ...ch,
+    ]);
+    final right = await _largestClean([
+      for (final ch in chunks.sublist(mid)) ...ch,
+    ]);
+    return (set: [...left.set, ...right.set], clean: null);
   }
 
   Future<List<_Candidate>> _largestCleanSingleHoist(
@@ -430,8 +454,96 @@ final class _LibrarySanitizer({
   /// Re-offers the dropped candidates: one may have been unresolvable only
   /// because a broken neighbour in the same statement starved it of a context
   /// type. Candidates under different [_Candidate.groupKey]s cannot interact,
-  /// so a whole wave across all units of the library is judged at once.
+  /// so a whole wave across all units of the library is judged at once,
+  /// bisecting if a wave introduces a cross-statement diagnostic.
   Future<void> _recover() async {
+    Future<bool> offer(List<List<_Candidate>> chunks) async {
+      if (chunks.isEmpty) return true;
+      final offered = <_Candidate>{};
+      for (final chunk in chunks) {
+        for (final c in chunk) {
+          offered.add(c);
+          if (c.hoist case final h?) {
+            if (_hoistPartners[h] case final partners?) {
+              offered.addAll(partners);
+            }
+          }
+        }
+      }
+      final trial = _pruneLonelyHoists(
+        {..._active, ...offered}.toList()..sort(_byOffset),
+      );
+      if (trial.length == _active.length) return true;
+
+      Future<bool> split(
+        List<List<_Candidate>> parts, {
+        String? stray,
+        Set<_Candidate> culprits = const {},
+      }) async {
+        if (parts.length >= 2) {
+          final mid = parts.length ~/ 2;
+          if (!await offer(parts.sublist(0, mid))) return false;
+          return await offer(parts.sublist(mid));
+        }
+        if (stray != null && trial.length != allCandidates.length) {
+          for (final c in parts.single) {
+            if (!culprits.contains(c)) _why[c] = '$_unverified: $stray';
+          }
+        }
+        return true;
+      }
+
+      if (trial.length == allCandidates.length) {
+        return await split(chunks);
+      }
+
+      final a = await _attempt(trial);
+      if (a == null) return false;
+      if (a.isClean) {
+        _active = trial;
+        for (final c in _active) {
+          if (c.hoist case final h?) _hoistPartners[h]?.remove(c);
+        }
+        _accept(a);
+        return true;
+      }
+      if (a.culprits.isEmpty) {
+        return await split(chunks, stray: a.stray);
+      }
+      final regained = _pruneLonelyHoists([
+        for (final c in trial)
+          if (!a.culprits.contains(c)) c,
+      ]);
+      if (regained.length > _active.length) {
+        final settled = await _attempt(regained);
+        if (settled == null) return false;
+        if (settled.isClean) {
+          _active = regained;
+          for (final c in _active) {
+            if (c.hoist case final h?) _hoistPartners[h]?.remove(c);
+          }
+          _accept(settled);
+          return true;
+        }
+        if (settled.culprits.isEmpty) {
+          final remaining = [
+            for (final chunk in chunks)
+              [
+                for (final c in chunk)
+                  if (!a.culprits.contains(c)) c,
+              ],
+          ].where((chunk) => chunk.isNotEmpty).toList();
+          if (remaining.isEmpty) return true;
+          return await split(
+            remaining,
+            stray: settled.stray,
+            culprits: a.culprits,
+          );
+        }
+      }
+      return true;
+    }
+
     var pending = _dropped;
     while (pending.isNotEmpty) {
       final activeHoists = {
@@ -454,42 +566,7 @@ final class _LibrarySanitizer({
         }
       }
       pending = rest;
-      final waveWithPartners = <_Candidate>{...wave};
-      for (final c in wave) {
-        if (c.hoist case final h?) {
-          if (_hoistPartners[h] case final partners?) {
-            waveWithPartners.addAll(partners);
-          }
-        }
-      }
-      final trial = _pruneLonelyHoists(
-        {..._active, ...waveWithPartners}.toList()..sort(_byOffset),
-      );
-      if (trial.length == _active.length ||
-          trial.length == allCandidates.length) {
-        continue;
-      }
-
-      final a = await _attempt(trial);
-      if (a == null) break;
-      final regained = _pruneLonelyHoists([
-        for (final c in trial)
-          if (!a.culprits.contains(c)) c,
-      ]);
-      if (regained.length > _active.length) {
-        final settled = a.isClean ? a : await _attempt(regained);
-        if (settled != null && settled.isClean) {
-          _active = a.isClean ? trial : regained;
-          for (final c in _active) {
-            if (c.hoist case final h?) _hoistPartners[h]?.remove(c);
-          }
-          _accept(settled);
-        } else if (settled?.stray case final stray?) {
-          for (final c in wave) {
-            if (!a.culprits.contains(c)) _why[c] = '$_unverified: $stray';
-          }
-        }
-      }
+      if (!await offer(_chunksOf(wave))) break;
     }
   }
 
@@ -780,7 +857,13 @@ final class _LibrarySanitizer({
       final unit = checkLib.unitWithPath(unitPath);
       if (unit != null) {
         unitsByPath[unitPath] = unit;
-        final idx = _ShorthandIndex();
+        final idx = _ShorthandIndex(
+          targetHoistBrackets: {
+            for (final MapEntry(key: hoist, value: bracket)
+                in rewritten.newHoistBrackets.entries)
+              if (hoist.unitPath == unitPath) bracket,
+          },
+        );
         unit.unit.accept(idx);
         indices[unitPath] = idx;
       }
@@ -925,7 +1008,7 @@ final class _LibrarySanitizer({
     return switch (annotation) {
       '@internal' => switch ((root, target.libraryPath)) {
         (final root?, final path?) => switch (packageRootOf(path)) {
-          final other? => _real(other) == _real(root),
+          final other? => resolver.real(other) == resolver.real(root),
           null => false,
         },
         _ => false,
@@ -1015,27 +1098,32 @@ String _describe(Diagnostic d) =>
 String _sentence(String message) =>
     message.endsWith('.') ? message.substring(0, message.length - 1) : message;
 
-final class _ShorthandIndex extends RecursiveAstVisitor<void> {
+final class _ShorthandIndex({required final Set<int> targetHoistBrackets})
+    extends RecursiveAstVisitor<void> {
   final byOffset = <int, _ResolvedShorthand>{};
   final literalTypesByBracket = <int, String?>{};
   final literalElementsByBracket = <int, List<_HoistExprSig>>{};
 
   @override
   void visitListLiteral(ListLiteral node) {
-    final type = node.staticType;
     final offset = node.leftBracket.offset;
-    literalTypesByBracket[offset] = type == null ? null : _typeKey(type);
-    literalElementsByBracket[offset] = _hoistElementSignatures(node);
+    if (targetHoistBrackets.contains(offset)) {
+      final type = node.staticType;
+      literalTypesByBracket[offset] = type == null ? null : _typeKey(type);
+      literalElementsByBracket[offset] = _hoistElementSignatures(node);
+    }
     super.visitListLiteral(node);
   }
 
   @override
   void visitSetOrMapLiteral(SetOrMapLiteral node) {
-    final type = node.staticType;
     final offset = node.leftBracket.offset;
-    literalTypesByBracket[offset] = type == null ? null : _typeKey(type);
-    if (node.isSet) {
-      literalElementsByBracket[offset] = _hoistElementSignatures(node);
+    if (targetHoistBrackets.contains(offset)) {
+      final type = node.staticType;
+      literalTypesByBracket[offset] = type == null ? null : _typeKey(type);
+      if (node.isSet) {
+        literalElementsByBracket[offset] = _hoistElementSignatures(node);
+      }
     }
     super.visitSetOrMapLiteral(node);
   }

@@ -181,7 +181,6 @@ final class Sanitizer({
         throw ArgumentError.value(path, 'paths', problem);
       }
     }
-    _realCache.clear();
     final sdk = sdkPath();
     if (sdk == null) {
       throw StateError(switch (Platform.environment['DART_SDK']) {
@@ -189,23 +188,29 @@ final class Sanitizer({
         null => 'could not locate the Dart SDK: set DART_SDK to its directory',
       });
     }
+    final resolver = _PathResolver();
     final gitRealPaths = (changed || since != null)
-        ? _discoverGitChangedFiles(paths: paths, since: since)
+        ? _discoverGitChangedFiles(
+            paths: paths,
+            resolver: resolver,
+            since: since,
+          )
         : null;
-    return _run(paths, sdk, gitRealPaths);
+    return _run(paths, sdk, gitRealPaths, resolver);
   }
 
   Future<SanitizeResult> _run(
     List<String> paths,
     String sdk,
     Set<String>? gitRealPaths,
+    _PathResolver resolver,
   ) async {
     final globs = {for (final e in excludes) e: Glob(e)};
     final matchedGlobs = <String>{};
-    final cwd = _real(p.current);
+    final cwd = resolver.real(p.current);
     String? excludedBy(String path) {
       final relative = p
-          .relative(_real(path), from: cwd)
+          .relative(resolver.real(path), from: cwd)
           .replaceAll(p.separator, '/');
       for (final MapEntry(key: pattern, value: glob) in globs.entries) {
         final subject = pattern.contains('/') ? relative : p.basename(path);
@@ -223,6 +228,7 @@ final class Sanitizer({
       excludedBy,
       result,
       skipGenerated: skipGenerated,
+      resolver: resolver,
       gitRealPaths: gitRealPaths,
     );
     final matchedSkips = <String>{};
@@ -235,6 +241,7 @@ final class Sanitizer({
         excludedBy,
         result,
         matchedSkips,
+        resolver,
         gitFiltered: gitRealPaths != null,
       );
       return result;
@@ -254,17 +261,18 @@ final class Sanitizer({
     String sdk,
     String? Function(String path) excludedBy,
     SanitizeResult result,
-    Set<String> matchedSkips, {
+    Set<String> matchedSkips,
+    _PathResolver resolver, {
     required bool gitFiltered,
   }) async {
     final overlay = OverlayResourceProvider(PhysicalResourceProvider.INSTANCE);
-    final gate = _PackageGate();
+    final gate = _PackageGate(resolver);
     final packageRoots = {for (final f in collected) ?gate.rootOf(f)};
     final roots = {...paths.map(_canonical), ...packageRoots};
     final tempRoot = _canonical(Directory.systemTemp.path);
-    final tempReal = _real(tempRoot);
+    final tempReal = resolver.real(tempRoot);
     final ephemeral = collected.every(
-      (f) => p.isWithin(tempRoot, f) || p.isWithin(tempReal, _real(f)),
+      (f) => p.isWithin(tempRoot, f) || p.isWithin(tempReal, resolver.real(f)),
     );
     final byteStore = openRunByteStore(persist: true, ephemeral: ephemeral);
     final collection = AnalysisContextCollectionImpl(
@@ -293,7 +301,7 @@ final class Sanitizer({
       AnalysisContext? contextOfOrNull(String file) {
         for (final c in contexts) {
           if (c.contextRoot.root.isOrContains(file) ||
-              c.contextRoot.root.isOrContains(_real(file))) {
+              c.contextRoot.root.isOrContains(resolver.real(file))) {
             return c;
           }
         }
@@ -314,10 +322,12 @@ final class Sanitizer({
         if (options == null ||
             package == null ||
             !(p.isWithin(package, options) ||
-                p.isWithin(_real(package), _real(options)))) {
+                p.isWithin(resolver.real(package), resolver.real(options)))) {
           return null;
         }
-        if (root.isAnalyzed(file) || root.isAnalyzed(_real(file))) return null;
+        if (root.isAnalyzed(file) || root.isAnalyzed(resolver.real(file))) {
+          return null;
+        }
         return 'excluded by $options';
       }
 
@@ -332,16 +342,16 @@ final class Sanitizer({
         }
       }
 
-      final realToScope = {for (final f in files) _real(f): f};
+      final realToScope = {for (final f in files) resolver.real(f): f};
       final canonicalRoots = paths.map(_canonical).toList();
       bool withinGivenPaths(String path) {
         final canon = _canonical(path);
-        final resolved = _real(canon);
+        final resolved = resolver.real(canon);
         for (final root in canonicalRoots) {
           if (p.equals(root, canon) ||
               p.isWithin(root, canon) ||
-              p.equals(_real(root), resolved) ||
-              p.isWithin(_real(root), resolved)) {
+              p.equals(resolver.real(root), resolved) ||
+              p.isWithin(resolver.real(root), resolved)) {
             return true;
           }
         }
@@ -349,7 +359,7 @@ final class Sanitizer({
       }
 
       String? offLimits(String path) => switch (path) {
-        _ when realToScope.containsKey(_real(path)) => null,
+        _ when realToScope.containsKey(resolver.real(path)) => null,
         _ when excludedBy(path) != null => 'excluded',
         _ when analyzerExcluded(path) != null => 'excluded',
         _ when skipGenerated && isGenerated(path) => 'generated',
@@ -358,14 +368,14 @@ final class Sanitizer({
       };
 
       String scopePathOf(String unitPath) =>
-          realToScope[_real(unitPath)] ?? _canonical(unitPath);
+          realToScope[resolver.real(unitPath)] ?? _canonical(unitPath);
 
       final verified = <String, String>{};
       final byPath = <String, FileResult>{};
       final visitedReal = <String>{};
 
       for (final file in files) {
-        final fileReal = _real(file);
+        final fileReal = resolver.real(file);
         if (visitedReal.contains(fileReal)) continue;
 
         final context = contextOf(file);
@@ -384,13 +394,13 @@ final class Sanitizer({
             .getResolvedLibraryContaining(file);
         if (library is NotLibraryButPartResult) {
           visitedReal.add(fileReal);
-          if (_unreadablePartContainer(context, file) case (
+          if (_unreadablePartContainer(context, file, resolver) case (
             :final path,
             :final error,
           )) {
             final shown = scopePathOf(path);
             if (!result.unreadableFiles.any(
-              (f) => _real(f.path) == _real(shown),
+              (f) => resolver.real(f.path) == resolver.real(shown),
             )) {
               result.unreadableFiles.add((path: shown, error: error));
             }
@@ -405,7 +415,7 @@ final class Sanitizer({
 
         final inScopeUnits = <({String scopePath, ResolvedUnitResult unit})>[];
         for (final u in library.units) {
-          final fReal = _real(u.path);
+          final fReal = resolver.real(u.path);
           if (realToScope[fReal] case final f?) {
             final fRoot = gate.rootOf(f);
             if (fRoot != null &&
@@ -436,12 +446,12 @@ final class Sanitizer({
                 source.fullName,
           ],
         }) {
-          if (realToScope.containsKey(_real(path))) continue;
+          if (realToScope.containsKey(resolver.real(path))) continue;
           if (_decodeProblem(path, missingIsFine: true) case final error?) {
             unreadableUnit = true;
             final shown = scopePathOf(path);
             if (!result.unreadableFiles.any(
-              (f) => _real(f.path) == _real(shown),
+              (f) => resolver.real(f.path) == resolver.real(shown),
             )) {
               result.unreadableFiles.add((path: shown, error: error));
             }
@@ -507,6 +517,7 @@ final class Sanitizer({
               context: context,
               overlay: overlay,
               byteStore: byteStore,
+              resolver: resolver,
               library: library,
               unitPlans: unitPlans,
               dryRun: dryRun,
@@ -645,12 +656,13 @@ final class Sanitizer({
 ({String path, String error})? _unreadablePartContainer(
   AnalysisContext context,
   String partFile,
+  _PathResolver resolver,
 ) {
-  final seen = <String>{_real(partFile)};
+  final seen = <String>{resolver.real(partFile)};
   var current = partFile;
   while (true) {
     final container = _partOfPath(context, current);
-    if (container == null || !seen.add(_real(container))) return null;
+    if (container == null || !seen.add(resolver.real(container))) return null;
     if (_decodeProblem(container, missingIsFine: true) case final error?) {
       return (path: container, error: error);
     }

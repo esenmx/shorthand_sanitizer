@@ -991,4 +991,44 @@ const Base x = Sub.a;
           .contains('warning: skipped ${canonical(old)}: excluded by');
     });
   });
+
+  test(
+    'concurrent Sanitizer.run() calls in one isolate match sequential runs',
+    () async {
+      final seqA = fixture('conc_seq_a', {'lib/a.dart': convertible});
+      final seqB = fixture('conc_seq_b', {
+        'lib/b.dart': '''
+enum Tone { warm, cool }
+void setTone(Tone t) {}
+void apply() => setTone(Tone.warm);
+''',
+      });
+      final expectedA = await Sanitizer().run([
+        p.join(seqA.path, 'lib', 'a.dart'),
+      ]);
+      final expectedB = await Sanitizer().run([
+        p.join(seqB.path, 'lib', 'b.dart'),
+      ]);
+
+      final concA = fixture('conc_par_a', {'lib/a.dart': convertible});
+      final concB = fixture('conc_par_b', {
+        'lib/b.dart': '''
+enum Tone { warm, cool }
+void setTone(Tone t) {}
+void apply() => setTone(Tone.warm);
+''',
+      });
+      final results = await Future.wait([
+        Sanitizer().run([p.join(concA.path, 'lib', 'a.dart')]),
+        Sanitizer().run([p.join(concB.path, 'lib', 'b.dart')]),
+      ]);
+
+      check(results[0].convertedCount).equals(expectedA.convertedCount);
+      check(results[1].convertedCount).equals(expectedB.convertedCount);
+      check(File(p.join(concA.path, 'lib', 'a.dart')).readAsStringSync())
+          .equals(File(p.join(seqA.path, 'lib', 'a.dart')).readAsStringSync());
+      check(File(p.join(concB.path, 'lib', 'b.dart')).readAsStringSync())
+          .equals(File(p.join(seqB.path, 'lib', 'b.dart')).readAsStringSync());
+    },
+  );
 }
