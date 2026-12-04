@@ -8,8 +8,7 @@
      xargs -0 dart format --output=none --set-exit-if-changed
    dart analyze --fatal-infos --fatal-warnings
    dart test
-   dart run tool/check_snippets.dart \
-     --import package:shorthand_sanitizer/shorthand_sanitizer.dart
+   dart run snippets@^0.9.0 validate
    npx --yes markdownlint-cli2@0.23.3
    dart pub publish --dry-run
    ```
@@ -56,8 +55,11 @@ A callback or name does what it says, or it doesn't exist.
   (install line plus the smallest real example).
 - Markdown stays within 80 columns, code blocks included, except tables (must
   not scroll sideways on pub.dev) and `skills/**/*.md` (unwrapped for token
-  efficiency). Dart blocks in the README, `doc/` and skills are analyzed with
-  the package lints (`tool/check_snippets.dart`).
+  efficiency). Dart blocks in the README, `doc/` and skills are `@example`
+  regions of real code under `test/doc/`, analyzed with the package lints: edit
+  the code there and run `dart run snippets@^0.9.0 update`, never the block
+  itself. A block that is not meant to compile is a plain fence after a
+  `<!-- no-compile -->` line.
 
 ### Changes and releases
 

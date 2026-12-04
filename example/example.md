@@ -13,6 +13,8 @@ shorthand --skip=AsyncValue.error  # keep listed members prefixed
 
 For example:
 
+<!-- no-compile -->
+
 ```dart
 // Before
 const heading = [
