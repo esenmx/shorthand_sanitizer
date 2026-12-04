@@ -1,5 +1,5 @@
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 executables:
   shorthand
 package:shorthand_sanitizer/shorthand_sanitizer.dart:

@@ -15,7 +15,7 @@ executables:
   shorthand:
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 
 dependencies:
   analyzer: ^14.6.0
@@ -32,4 +32,4 @@ dev_dependencies:
   frontend_server_client: ^4.1.0
   meta: ^1.19.0
   test: ^1.33.0
-  very_good_analysis: ^11.0.0
+  very_good_analysis: ^11.1.0

@@ -18,7 +18,7 @@ Alternative: `dart pub global activate shorthand_sanitizer`.
 
 ### Requirements
 
-- `shorthand` itself needs Dart **3.13** or later.
+- `shorthand` itself needs Dart **3.14** or later.
 - Target packages need language version ≥ **3.10**; packages below it, or with
   no package config (run `dart pub get`), are skipped with a warning naming the
   package, and the run exits 65.

@@ -19,7 +19,7 @@ dart install shorthand_sanitizer
 shorthand --dart-format
 ```
 
-Needs Dart **3.13+** and rewrites packages targeting language version **3.10+**.
+Needs Dart **3.14+** and rewrites packages targeting language version **3.10+**.
 Alternative install: `dart pub global activate shorthand_sanitizer`.
 
 <!-- no-compile -->
