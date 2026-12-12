@@ -7,9 +7,10 @@ String? _cachedSdkPath;
 /// fallback to another one. Unset, inside a JIT run the executable lives in
 /// the SDK; an AOT-compiled binary does not, so fall back to the `dart` on
 /// PATH (`which`, or `where` on Windows; following the Flutter shim, whose SDK
-/// sits under `bin/cache/dart-sdk`). `package:cli_util`'s `sdkPath` is the
-/// resolvedExecutable step alone — no validity check, no AOT or shim
-/// fallback — so it cannot replace this.
+/// sits under `bin/cache/dart-sdk`). `package:cli_util`'s `sdkPath` cannot
+/// replace this: it prefers `DART_ROOT` over `DART_SDK`, falls past an invalid
+/// `DART_SDK` to the executable, PATH and `FLUTTER_ROOT` without a word, and
+/// so breaks the "`DART_SDK` decides alone" contract (exit 69).
 String? sdkPath() {
   if (_cachedSdkPath != null) return _cachedSdkPath;
 
