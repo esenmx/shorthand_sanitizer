@@ -2490,4 +2490,57 @@ Fit pick(Object o, bool b) {
       ..contains('Fit get fit => .cover;')
       ..contains('if (o is! C) return .contain;');
   });
+
+  test('primary constructors convert and re-analyze clean', () async {
+    final root = fixture('primary', {
+      'pubspec.yaml': 'name: primary\nenvironment:\n  sdk: ^3.13.0\n',
+    });
+    final file = write(root, 'lib/case.dart', '''
+enum Fit { cover, contain }
+
+class Frame.of([final Fit fit = Fit.cover, final int depth = 1]) {
+  this : assert(fit != Fit.contain || depth > 0);
+
+  factory () => Frame.of(Fit.contain);
+}
+
+extension type const Meters(int v) {
+  static const Meters zero = Meters(0);
+}
+
+class Ruler({final Meters length = Meters.zero});
+
+Frame build() => Frame.of(Fit.contain, 2);
+Meters measure() => Meters.zero;
+''');
+    final result = await Sanitizer().run([file.path]);
+    check(because: 'fixture has errors', result.skippedWithErrors).isEmpty;
+    check(file.readAsStringSync()).equals('''
+enum Fit { cover, contain }
+
+class Frame.of([final Fit fit = .cover, final int depth = 1]) {
+  this : assert(fit != .contain || depth > 0);
+
+  factory () => .of(.contain);
+}
+
+extension type const Meters(int v) {
+  static const Meters zero = Meters(0);
+}
+
+class Ruler({final Meters length = .zero});
+
+Frame build() => .of(.contain, 2);
+Meters measure() => .zero;
+''');
+    final analyze = Process.runSync('dart', [
+      'analyze',
+      '--format=machine',
+      '.',
+    ], workingDirectory: root.path);
+    check(
+      because: '${analyze.stdout}${analyze.stderr}',
+      analyze.exitCode,
+    ).equals(0);
+  });
 }
