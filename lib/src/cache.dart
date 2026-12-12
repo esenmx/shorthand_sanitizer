@@ -64,22 +64,19 @@ final class CacheStats({
 /// `AnalysisDriver` also emits `.resolved` / `.resolved2` error+index bundles
 /// for `getErrors` and `getIndex`, which `shorthand` never calls. While
 /// [speculative] is true, writes go only to a run-local map until [promote].
-final class RunByteStore implements ByteStore {
+final class RunByteStore({
+  required SingleFileByteStore? disk,
+  required final CacheMode _mode,
+  required final String? _diskPath,
+  MemoryCachingByteStore? memory,
+}) implements ByteStore {
   /// Creates a per-run byte store over [memory] (defaulting to the shared
   /// process-wide memory cache) and an optional shared [disk] store at
   /// [_diskPath].
-  new({
-    required SingleFileByteStore? disk,
-    required this._mode,
-    required this._diskPath,
-    MemoryCachingByteStore? memory,
-  }) : _opened = disk,
-       _memory = memory ?? _sharedMemory;
+  this;
 
-  final CacheMode _mode;
-  final String? _diskPath;
-  final MemoryCachingByteStore _memory;
-  SingleFileByteStore? _opened;
+  final MemoryCachingByteStore _memory = memory ?? _sharedMemory;
+  SingleFileByteStore? _opened = disk;
   bool _degraded = false;
 
   /// When true, writes stay in the run-local speculative map instead of the
