@@ -5,6 +5,9 @@
 ### Changed
 
 - Requires Dart 3.14 (was 3.13).
+- Raised `analyzer` dependency floor from `^14.6.0` to `^14.7.0`: 14.6.0 does
+  not apply Dart 3.15's promotion-chain join, so a language 3.15 library that
+  relies on it was skipped as having analysis errors (exit `65`).
 
 ## 0.14.0 - 2026-11-30
 

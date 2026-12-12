@@ -2459,4 +2459,35 @@ void demo() {
       );
     });
   });
+
+  test('language 3.15 promotion-chain joins analyze clean', () async {
+    final out = await sanitize(
+      '''
+enum Fit { cover, contain }
+
+abstract class A {}
+
+abstract class B {}
+
+class C implements A, B {
+  Fit get fit => Fit.cover;
+}
+
+Fit pick(Object o, bool b) {
+  if (b) {
+    if (o is! A) return Fit.contain;
+    if (o is! C) return Fit.contain;
+  } else {
+    if (o is! B) return Fit.contain;
+    if (o is! C) return Fit.contain;
+  }
+  return o.fit;
+}
+''',
+      files: {'pubspec.yaml': 'name: fixture\nenvironment:\n  sdk: ^3.15.0\n'},
+    );
+    check(out)
+      ..contains('Fit get fit => .cover;')
+      ..contains('if (o is! C) return .contain;');
+  });
 }
