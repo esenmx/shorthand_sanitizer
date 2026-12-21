@@ -12,7 +12,7 @@ import 'package:path/path.dart' as p;
 /// Process-wide in-memory cache of non-speculative SDK and package bundles.
 final _sharedMemory = MemoryCachingByteStore(NullByteStore(), 128 << 20);
 
-/// At most one open [SingleFileByteStore] per `cache.bin` path in this isolate.
+/// At most one open [SingleFileByteStore] per cache directory in this isolate.
 final _diskStores = <String, SingleFileByteStore>{};
 
 final _legacyShardDir = RegExp(r'^[0-9a-f]{2}$');
@@ -20,7 +20,7 @@ final _legacyTempFile = RegExp(r'-temp-\d+');
 
 /// How a [RunByteStore] backed its analyzer cache.
 enum CacheMode {
-  /// Backed by the persistent `cache.bin` on disk.
+  /// Backed by the persistent single-file store on disk.
   disk,
 
   /// Disk persistence disabled (`persistCache: false`); memory tier only.
@@ -38,7 +38,7 @@ final class CacheStats({
   /// Active backing mode at the time of the snapshot.
   required final CacheMode mode,
 
-  /// Path to `cache.bin` when disk-backed, or `null`.
+  /// Path to the persistent cache file when disk-backed, or `null`.
   required final String? path,
 
   /// Total retained-key cache hits served from memory or disk.
@@ -68,11 +68,13 @@ final class RunByteStore({
   required SingleFileByteStore? disk,
   required final CacheMode _mode,
   required final String? _diskPath,
+  final String? _diskKey,
   MemoryCachingByteStore? memory,
 }) implements ByteStore {
   /// Creates a per-run byte store over [memory] (defaulting to the shared
   /// process-wide memory cache) and an optional shared [disk] store at
-  /// [_diskPath].
+  /// [_diskPath] (registered under [_diskKey] when managed by
+  /// [openRunByteStore]).
   this;
 
   final MemoryCachingByteStore _memory = memory ?? _sharedMemory;
@@ -93,9 +95,13 @@ final class RunByteStore({
     if (_degraded) return null;
     final opened = _opened;
     if (opened == null) return null;
-    if (!identical(_diskStores[_diskPath], opened)) {
+    if (_diskKey case final key? when !identical(_diskStores[key], opened)) {
       _degraded = true;
       _opened = null;
+      return null;
+    }
+    if (opened.storageFailure != null) {
+      _degrade();
       return null;
     }
     return opened;
@@ -135,17 +141,17 @@ final class RunByteStore({
     }
     if (_isStorableKey(key)) {
       if (_usableDisk() case final disk?) {
-        try {
-          if (disk.get(key) case final fromDisk?) {
-            _memory.putGet(key, fromDisk);
-            _hits++;
-            _diskHits++;
-            return fromDisk;
-          }
-        } on FileSystemException {
+        final fromDisk = disk.get(key);
+        if (disk.storageFailure != null) {
           _degrade();
           _misses++;
           return null;
+        }
+        if (fromDisk != null) {
+          _memory.putGet(key, fromDisk);
+          _hits++;
+          _diskHits++;
+          return fromDisk;
         }
       }
     }
@@ -164,11 +170,8 @@ final class RunByteStore({
     _memory.putGet(key, bytes);
     if (_isStorableKey(key)) {
       if (_usableDisk() case final disk?) {
-        try {
-          disk.putGet(key, bytes);
-        } on FileSystemException {
-          _degrade();
-        }
+        disk.putGet(key, bytes);
+        if (disk.storageFailure != null) _degrade();
       }
     }
     return bytes;
@@ -192,11 +195,11 @@ final class RunByteStore({
       _memory.putGet(key, bytes);
       if (toDisk && _isStorableKey(key)) {
         if (_usableDisk() case final disk?) {
-          try {
-            disk.putGet(key, bytes);
-            _promoted++;
-          } on FileSystemException {
+          disk.putGet(key, bytes);
+          if (disk.storageFailure != null) {
             _degrade();
+          } else {
+            _promoted++;
           }
         }
       }
@@ -212,24 +215,23 @@ final class RunByteStore({
   /// Flushes any pending writes on the shared disk store without closing it.
   void finish() {
     if (_usableDisk() case final disk?) {
-      try {
-        disk.flush();
-      } on FileSystemException {
-        _degrade();
-      }
+      disk.flush();
+      if (disk.storageFailure != null) _degrade();
     }
   }
 
   void _degrade() {
     _degraded = true;
     final opened = _opened;
-    if (opened != null && identical(_diskStores[_diskPath], opened)) {
-      try {
+    if (opened != null) {
+      if (_diskKey case final key?) {
+        if (identical(_diskStores[key], opened)) {
+          _diskStores.remove(key);
+          opened.close();
+        }
+      } else {
         opened.close();
-      } on FileSystemException {
-        // A failed final flush still closes the file; nothing is left to undo.
       }
-      _diskStores.remove(_diskPath);
     }
     _opened = null;
   }
@@ -281,25 +283,31 @@ RunByteStore openRunByteStore({
     );
   }
   try {
-    Directory(dir).createSync(recursive: true);
-    final cacheFile = p.normalize(p.absolute(p.join(dir, 'cache.bin')));
-    var store = _diskStores[cacheFile];
+    final cacheDirPath = p.normalize(p.absolute(dir));
+    Directory(cacheDirPath).createSync(recursive: true);
+    var store = _diskStores[cacheDirPath];
+    if (store != null && store.storageFailure != null) {
+      _diskStores.remove(cacheDirPath);
+      store.close();
+      store = null;
+    }
     if (store == null) {
-      if (!File(cacheFile).existsSync()) pruneLegacyShards(dir);
-      store = SingleFileByteStore.file(
-        cacheFile,
+      pruneLegacyShards(cacheDirPath);
+      store = SingleFileByteStore.inDirectory(
+        cacheDirPath,
         filePageCountLog2: 16,
         tableSlotCountLog2: 14,
         bufferPoolCapacityLog2: 10,
         maxPendingValueBytes: 8 << 20,
         maxPendingEntryCount: 512,
       );
-      _diskStores[cacheFile] = store;
+      _diskStores[cacheDirPath] = store;
     }
     return RunByteStore(
       disk: store,
       mode: .disk,
-      diskPath: cacheFile,
+      diskPath: store.filePath,
+      diskKey: cacheDirPath,
       memory: memory,
     );
   } on Exception {
@@ -324,8 +332,8 @@ String? _defaultCacheDir() {
   }
 }
 
-/// Removes legacy `EvictingFileByteStore` 2-hex shard directories and stray
-/// `-temp-<pid>` files inside [dir].
+/// Removes legacy `EvictingFileByteStore` 2-hex shard directories, stray
+/// `-temp-<pid>` files, and legacy `cache.bin` files inside [dir].
 void pruneLegacyShards(String dir) {
   final List<FileSystemEntity> entries;
   try {
@@ -341,7 +349,8 @@ void pruneLegacyShards(String dir) {
       } on FileSystemException {
         // Best-effort cleanup of legacy shard directories.
       }
-    } else if (entry is File && _legacyTempFile.hasMatch(name)) {
+    } else if (entry is File &&
+        (name == 'cache.bin' || _legacyTempFile.hasMatch(name))) {
       try {
         entry.deleteSync();
       } on FileSystemException {
@@ -356,10 +365,6 @@ void closeDiskStores() {
   final stores = _diskStores.values.toList();
   _diskStores.clear();
   for (final store in stores) {
-    try {
-      store.close();
-    } on FileSystemException {
-      // Teardown cannot recover from a failing final flush.
-    }
+    store.close();
   }
 }

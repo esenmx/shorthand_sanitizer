@@ -69,7 +69,7 @@ shorthand lib -n --format=json
 # Also rewrite files whose library already has analysis errors
 shorthand --allow-errors
 
-# Keep analyzer summaries in memory only without writing cache.bin
+# Keep analyzer summaries in memory only without writing to disk
 shorthand --no-persist-cache
 
 # Show version (-h for full options)
@@ -123,8 +123,8 @@ shorthand -v
 - `--dart-format`: Runs the discovered SDK's `dart format` on the files modified
   by this run (no-op on `--dry-run` or when nothing changed).
 - `--[no-]persist-cache`: On by default — persists analyzer summaries in the
-  user cache directory (`cache.bin`). Pass `--no-persist-cache` to keep only the
-  in-memory cache for the run.
+  user cache directory. Pass `--no-persist-cache` to keep only the in-memory
+  cache for the run.
 - `--set-exit-if-changed`: Exits 1 if any site converted (or, with `--dry-run`,
   would convert). Without `--dry-run` the files are still written, as with
   `dart format`. A skipped file fails the run with 65 whether or not this flag

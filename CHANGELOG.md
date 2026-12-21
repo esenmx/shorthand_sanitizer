@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Raised `analyzer` dependency floor from `^14.7.0` to `^14.8.0` and migrated
+  the disk cache to `SingleFileByteStore.inDirectory` (config-versioned `.bin`
+  file with automatic stale-file cleanup and `storageFailure` degradation;
+  legacy `cache.bin` and shard directories are cleaned up automatically).
+
 ## 0.14.1 - 2026-12-12
 
 ### Changed

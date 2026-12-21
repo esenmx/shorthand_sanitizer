@@ -121,7 +121,7 @@ final class Sanitizer({
   /// Persist analyzer summaries in the user cache directory across runs.
   /// `false` writes nothing to disk and keeps the in-memory tier. A host
   /// running [Sanitizer] across several isolates of one process should pass
-  /// `false`, because the `cache.bin` file lock is process-level and does not
+  /// `false`, because the cache file lock is process-level and does not
   /// exclude isolates of one process from each other.
   final bool persistCache = true,
 }) {

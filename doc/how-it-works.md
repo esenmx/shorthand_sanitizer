@@ -136,20 +136,22 @@ Every candidate verification requires an analyzer resolution. To make runs fast,
 `shorthand` caches analyzer data on the OS:
 
 - **Cache locations**:
-  - **macOS**: `~/Library/Caches/shorthand_sanitizer/cache.bin`
-  - **Linux**: `$XDG_CACHE_HOME/shorthand_sanitizer/cache.bin` (or
-    `~/.cache/shorthand_sanitizer/cache.bin`)
-  - **Windows**: `%LOCALAPPDATA%\shorthand_sanitizer\cache.bin`
+  - **macOS**: `~/Library/Caches/shorthand_sanitizer/`
+  - **Linux**: `$XDG_CACHE_HOME/shorthand_sanitizer/` (or
+    `~/.cache/shorthand_sanitizer/`)
+  - **Windows**: `%LOCALAPPDATA%\shorthand_sanitizer\`
 - **What is cached**: Linked element models and unlinked unit summaries for the
   Dart SDK, dependencies, and project libraries are stored in a single 64 MiB
-  transactional `cache.bin` file (sparse on filesystems that support it) with
-  CLOCK eviction, fronted by an in-memory cache and flushed at the end of each
-  run. On first creation, `cache.bin` cleans up legacy two-hex shard
-  directories from earlier releases. Speculative trial overlays and runs on
-  system-temp fixtures stay in memory only, while a successful write promotes
-  the verified rewritten text's bundles to `cache.bin` (`--dry-run` promotes to
-  memory only). Pass `--no-persist-cache` (or `Sanitizer(persistCache: false)`)
-  to keep only the in-memory tier without writing to disk.
+  transactional versioned `.bin` file (`SingleFileByteStore.inDirectory`,
+  sparse on filesystems that support it) with CLOCK eviction, fronted by an
+  in-memory cache and flushed at the end of each run. Opening a cache store
+  cleans up stale cache files, legacy two-hex shard directories, and legacy
+  `cache.bin` files from earlier releases. Speculative trial overlays and runs
+  on system-temp fixtures stay in memory only, while a successful write
+  promotes the verified rewritten text's bundles to disk (`--dry-run` promotes
+  to memory only). Pass `--no-persist-cache` or
+  `Sanitizer(persistCache: false)` to keep only the in-memory tier without
+  writing to disk.
 - **Effects on OS & Performance**:
   - **First run vs subsequent runs**: The first run links element models.
     Subsequent runs (such as running without `-n` after a `--dry-run`, or

@@ -1107,7 +1107,7 @@ workspace: not_a_list
   });
 
   group('cache persistence and promotion via runSanitizerDetailed', () {
-    test('persistCache: false writes no cache.bin to cacheDir', () async {
+    test('persistCache: false writes no cache file to cacheDir', () async {
       final dir = fixture('no_persist_api', {'lib/a.dart': convertible});
       final cacheDir = tempDir('no_persist_cache');
       addTearDown(closeDiskStores);
@@ -1119,7 +1119,7 @@ workspace: not_a_list
       );
       check(detailed.result.convertedCount).equals(1);
       check(detailed.cache).isNotNull();
-      check(File(p.join(cacheDir.path, 'cache.bin')).existsSync()).isFalse;
+      check(cacheDir.listSync()).isEmpty;
     });
 
     test(
