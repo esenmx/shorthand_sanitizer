@@ -46,7 +46,7 @@ part 'write.dart';
 /// rewrite every remaining candidate across all in-scope units of the library,
 /// resolve the rewritten library once, then keep only candidates whose
 /// shorthand node resolved back to the original element with the same static
-/// type, no new use-restricting annotations (`@useResult`, `@Deprecated`,
+/// type, no new use-restricting annotations (`@Deprecated`,
 /// `@visibleForTesting`, `@internal`, `@protected`, etc.), and no new
 /// diagnostics in the library. Anything else — unwitnessed context (`Object`,
 /// generics), typedefs fixing type arguments (`typedef IntG = G<int>`),

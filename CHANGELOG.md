@@ -8,6 +8,10 @@
   the disk cache to `SingleFileByteStore.inDirectory` (config-versioned `.bin`
   file with automatic stale-file cleanup and `storageFailure` degradation;
   legacy `cache.bin` and shard directories are cleaned up automatically).
+- Members annotated `@useResult` now convert like any other: Dart 3.14's
+  `dart analyze` no longer reports `unused_result` on a shorthand whose
+  prefixed form has none. A `-n --set-exit-if-changed` gate can exit `1` on
+  sites it accepted before; `--skip` keeps them prefixed.
 
 ## 0.14.1 - 2026-12-12
 

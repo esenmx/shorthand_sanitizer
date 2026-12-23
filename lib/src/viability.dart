@@ -25,10 +25,6 @@ final class _Viability(final TypeProvider typeProvider, final Uri selfUri) {
     Element? memberElement,
     String? typedSlot,
   }) {
-    if (_holdersOf(memberElement).any((e) => e.metadata.hasUseResult)) {
-      return 'resolves to a @useResult member, whose shorthand dart analyze '
-          'reports as unused';
-    }
     // Selector chains (`PropertyAccess`, `MethodInvocation`, `IndexExpression`,
     // `CascadeExpression`, `PostfixExpression`) only propagate their context
     // type to a direct selector target — never through parentheses or a
@@ -757,9 +753,6 @@ final class _Viability(final TypeProvider typeProvider, final Uri selfUri) {
     String member, {
     Element? memberElement,
   }) {
-    if (_holdersOf(memberElement).any((e) => e.metadata.hasUseResult)) {
-      return null;
-    }
     var head = _climb(site, _isSelectorFor);
     head = _climb(
       head,

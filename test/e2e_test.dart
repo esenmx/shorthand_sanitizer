@@ -25,7 +25,7 @@ void main() {
   e2e('display_collision', displayCollision);
   e2e('vft_warning', vftWarning);
   e2e('duplicate_info', duplicateInfo);
-  e2e('use_result', useResult);
+  e2e('use_result', useResult, converted: 9);
   e2e('generic_function', genericFunction, converted: 2);
   e2e(
     'restrict_scope',
@@ -667,8 +667,6 @@ dependencies:
 ''',
 };
 
-// `dart analyze` reports `unused_result` on a shorthand of a `@useResult`
-// member even where its value is used; the bundled analyzer does not.
 const useResult = {
   'bin/main.dart': '''
 import 'package:geo_pkg/geo.dart';

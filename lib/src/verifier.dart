@@ -914,11 +914,6 @@ final class _LibrarySanitizer({
         _why[candidate] =
             _errorOn(checkUnit, offset, candidate.memberName) ??
             'the shorthand does not resolve';
-      } else if (resolved.useResult) {
-        culprits.add(candidate);
-        _why[candidate] =
-            'resolves to a @useResult member, whose shorthand dart analyze '
-            'reports as unused';
       } else if (resolved.matches(candidate)) {
         if (resolved.staticType != candidate.staticType) {
           culprits.add(candidate);
@@ -1146,7 +1141,6 @@ final class _ShorthandIndex({required final Set<int> targetHoistBrackets})
       staticType: type == null ? null : _typeKey(type),
       shownType: type?.getDisplayString(),
       restrictions: _restrictionsOf(element),
-      useResult: _holdersOf(element).any((e) => e.metadata.hasUseResult),
       libraryPath: element?.library?.firstFragment.source.fullName,
     );
   }

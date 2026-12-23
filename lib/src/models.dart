@@ -435,7 +435,6 @@ final class _ResolvedShorthand(
   final String? staticType,
   final String? shownType,
   final Set<String> restrictions = const {},
-  final bool useResult = false,
   final String? libraryPath,
 }) {
   bool matches(_Candidate c) =>
