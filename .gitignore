@@ -25,7 +25,6 @@
 /pubspec.lock
 **/doc/api/
 .dart_tool/
-.packages
 build/
 coverage/
 plans/
