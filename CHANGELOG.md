@@ -12,6 +12,7 @@
   `dart analyze` no longer reports `unused_result` on a shorthand whose
   prefixed form has none. A `-n --set-exit-if-changed` gate can exit `1` on
   sites it accepted before; `--skip` keeps them prefixed.
+- Requires `package_config` 3 (was 2.2 or 3).
 
 ## 0.14.1 - 2026-12-12
 
