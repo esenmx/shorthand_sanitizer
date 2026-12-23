@@ -1,0 +1,2 @@
+# Many tests run a full analyzer pass; the 30 s default fails on a busy machine.
+timeout: 2m
