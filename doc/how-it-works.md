@@ -14,8 +14,9 @@ syntax-only rewriting:
    run).
 4. Prunes any `import` directives left unused when prefixes are dropped
    (preserving top-of-file `///` doc comments and stripping trailing `//`
-   comments on pruned import lines), and names each one in the report under its
-   file (`1: import 'fit.dart' -> removed, with its trailing comment // …`). A
+   comments on pruned import lines, except `// ignore_for_file:`), and names
+   each one in the report under its file
+   (`1: import 'fit.dart' -> removed, with its trailing comment // …`). A
    `--dry-run` predicts these exactly.
 5. Names each `<Type>` it inserted on an untyped list or set under its file
    (`2: inserted <Fit>`), so every edit beside a conversion is in the report.
@@ -30,7 +31,7 @@ syntax-only rewriting:
 | **Static getters & fields** | `Duration.zero` | `.zero` |
 | **Const aliases** in a slot of exactly that type | `Alignment.topCenter` | `.topCenter` |
 | **Redirecting-factory forwarders** in a slot of exactly that type | `padding: EdgeInsets.only(left: 8)` | `.only(left: 8)` |
-| **Generic static methods** whose `<T>` is inferred | `Box.of<int>(1)` | `.of(1)` |
+| **Static methods** (an explicit `<T>` only when it is still inferred) | `int.parse('1')`, `Box.of<int>(1)` | `.parse('1')`, `.of(1)` |
 | **Untyped lists & sets** with 2+ convertible elements | `[Fit.cover, Fit.contain]` | `<Fit>[.cover, .contain]` |
 
 ## What stays prefixed
@@ -97,11 +98,14 @@ final boxes = [Box(1), Box.zero, Box.one];
 - **Pruning** never edits a file the run leaves alone (excluded, generated or
   not among the given paths): a conversion in a part file whose orphaned import
   lives in an off-limits file stays prefixed, while other conversions in that
-  part file still proceed.
-- **Writes**: A single-file library is written to a hidden sibling temp file
-  and replaced by one atomic rename, with no backup. Multi-unit libraries
-  (a library and its `part` files) also stage a hidden backup of each original's
-  bytes, replacing the originals by rename only after every sibling is written.
+  part file still proceed. With `--changed` or `--since`, an unchanged file
+  within the given paths can still lose an import orphaned by a conversion in a
+  changed file of its library.
+- **Writes**: When a run changes one file of a library, the new text goes to a
+  hidden sibling temp file and replaces the original by one atomic rename, with
+  no backup. When it changes several (a library and its `part` files), it also
+  stages a hidden backup of each original's bytes, replacing the originals by
+  rename only after every sibling is written.
   A failed write (disk full, permissions) changes nothing in that library, and
   if a multi-file rename fails the files already replaced are restored. A file
   edited or deleted after the run analyzed it is left as it is: the library is
@@ -112,19 +116,19 @@ final boxes = [Box(1), Box.zero, Box.one];
   carried over. A group you cannot set stops the write with exit 74 when the
   mode gives it access, and is given up when the mode gives it none. The
   directory must be writable, not just the file.
-- **After a kill**: Each rename is atomic, so a single-file library is either
-  untouched or completely replaced; for multi-unit libraries, the set of renames
-  is not atomic, so a process killed between renames leaves the library partly
+- **After a kill**: Each rename is atomic, so a library with one changed file is
+  either untouched or completely replaced; with several, the set of renames is
+  not atomic, so a process killed between renames leaves the library partly
   replaced and it may no longer analyze. `ulimit -f` counts as a kill, since
   exceeding it ends the process. A kill can leave two kinds of hidden file
   beside the sources, which no run reads. `.<file>.<pid>.<n>.shorthand-tmp`
   holds new text or an unfinished copy, never the only copy of anything, and you
   can delete it. `.<file>.<pid>.<n>.shorthand-backup` always holds a file's
-  complete original bytes and mode (for multi-unit writes) and can be the only
+  complete original bytes and mode (for multi-file writes) and can be the only
   copy left, so keep it until you have checked. Run `dart analyze` first: if
-  the library is clean, the run had finished, so keep the result and delete the
-  backups. Otherwise undo the run by moving each backup over its file, unless
-  you have edited that file since:
+  the library is clean, keep the result, delete the backups and run `shorthand`
+  again to convert what is left. Otherwise undo the run by moving each backup
+  over its file, unless you have edited that file since:
 
   ```sh
   mv lib/.main.dart.123.1.shorthand-backup lib/main.dart

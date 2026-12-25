@@ -147,7 +147,9 @@ final class PrunedImport({
   required final String uri,
 
   /// `library;` when the directive was replaced to keep the file's leading
-  /// doc comment or annotation on the library; null when it was removed.
+  /// doc comment or annotation on the library; `show A, B` or `without show A`
+  /// when the directive stayed and only its `show` clause shrank; null when the
+  /// directive was removed.
   final String? replacement,
 
   /// The trailing `//` comment deleted with the directive.

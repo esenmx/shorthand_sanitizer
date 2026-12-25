@@ -201,6 +201,9 @@ final class Sanitizer({
   /// directory nor a `.dart` file; a [StateError] when no Dart SDK is found
   /// (see [sdkPath]); a [GitException] when [since] names no revision, or
   /// [changed] or [since] is used outside a git repository or git fails.
+  ///
+  /// The future fails with a [FormatException] when an [excludes] entry is not
+  /// a valid glob.
   Future<SanitizeResult> run(List<String> paths) =>
       _runDetailed(paths).then((r) => r.result);
 
