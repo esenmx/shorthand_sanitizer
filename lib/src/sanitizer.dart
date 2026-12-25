@@ -556,12 +556,10 @@ final class Sanitizer({
                   ),
           ];
         } else {
-          byteStore.speculative = true;
-          try {
-            batchResults = await _LibrarySanitizer(
+          batchResults = await byteStore.trial(
+            _LibrarySanitizer(
               context: context,
               overlay: overlay,
-              byteStore: byteStore,
               resolver: resolver,
               library: library,
               unitPlans: unitPlans,
@@ -571,10 +569,8 @@ final class Sanitizer({
               result: result,
               packageRootOf: gate.rootOf,
               scopePathOf: scopePathOf,
-            ).run();
-          } finally {
-            byteStore.speculative = false;
-          }
+            ).run,
+          );
         }
 
         for (final r in batchResults) {
@@ -593,7 +589,6 @@ final class Sanitizer({
       }
       result.files.addAll(byPath.values);
     } finally {
-      byteStore.speculative = false;
       await collection.dispose();
       byteStore.finish();
     }

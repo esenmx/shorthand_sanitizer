@@ -141,21 +141,25 @@ Every candidate verification requires an analyzer resolution. To make runs fast,
     `~/.cache/shorthand_sanitizer/`)
   - **Windows**: `%LOCALAPPDATA%\shorthand_sanitizer\`
 - **What is cached**: Linked element models and unlinked unit summaries for the
-  Dart SDK, dependencies, and project libraries are stored in a single 64 MiB
-  transactional versioned `.bin` file (`SingleFileByteStore.inDirectory`,
-  sparse on filesystems that support it) with CLOCK eviction, fronted by an
-  in-memory cache and flushed at the end of each run. Opening a cache store
-  cleans up stale cache files, legacy two-hex shard directories, and legacy
-  `cache.bin` files from earlier releases. Speculative trial overlays and runs
-  on system-temp fixtures stay in memory only, while a successful write
-  promotes the verified rewritten text's bundles to disk (`--dry-run` promotes
-  to memory only). Pass `--no-persist-cache` or
+  Dart SDK, dependencies, and project libraries are stored in a single
+  transactional versioned `.bin` file (`SingleFileByteStore.inDirectory`) with
+  CLOCK eviction, fronted by an in-memory cache and flushed at the end of each
+  run. All projects share the file. It is capped at 512 MiB, about four Flutter
+  apps of 1,600 libraries: on macOS and Linux it takes the disk space it uses,
+  on Windows the full size at once. Opening a cache store cleans up stale cache
+  files, legacy two-hex shard directories, and legacy `cache.bin` files from
+  earlier releases. Summaries made while trying a rewrite are dropped, so the
+  run after a write links part of the rewritten code again. Runs on system-temp
+  fixtures stay in memory only. Pass `--no-persist-cache` or
   `Sanitizer(persistCache: false)` to keep only the in-memory tier without
   writing to disk.
 - **Effects on OS & Performance**:
   - **First run vs subsequent runs**: The first run links element models.
-    Subsequent runs (such as running without `-n` after a `--dry-run`, or
-    processing another project on the same SDK) skip linking and run >2x faster.
+    Subsequent runs (such as running without `-n` after a `--dry-run`) skip
+    linking: a small Flutter package runs over 2x faster, while an app of 1,600
+    libraries, where resolving its own code dominates, takes about 40% less
+    time. The first run of another project on the same SDK still links its own
+    code and any dependencies not cached yet.
   - **Content-addressed & safe**: Cache entries are keyed by content signatures;
     stale entries never corrupt results.
   - **Safe to clear**: You can wipe the cache folder at any time

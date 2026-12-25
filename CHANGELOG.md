@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The analyzer disk cache is capped at 512 MiB (was 64 MiB). A Flutter app of
+  1,600 libraries needs about 120 MB, so its second run found nothing in the
+  cache and linked everything again. On Windows the file takes its full size at
+  once. The old 64 MiB file is deleted once it has been unused for 30 days.
+- Summaries made while trying a rewrite are no longer saved to the disk cache,
+  so the run after a write links part of the rewritten code again.
+
 ## 0.15.0 - 2026-12-23
 
 ### Changed

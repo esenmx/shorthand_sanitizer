@@ -6,7 +6,8 @@ import 'dart:io';
 import 'package:checks/checks.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorthand_sanitizer/shorthand_sanitizer.dart';
-import 'package:shorthand_sanitizer/src/cache.dart' show closeDiskStores;
+import 'package:shorthand_sanitizer/src/cache.dart'
+    show CacheMode, closeDiskStores;
 import 'package:shorthand_sanitizer/src/sanitizer.dart'
     show runSanitizerDetailed;
 import 'package:test/test.dart';
@@ -1106,7 +1107,7 @@ workspace: not_a_list
     });
   });
 
-  group('cache persistence and promotion via runSanitizerDetailed', () {
+  group('cache persistence via runSanitizerDetailed', () {
     test('persistCache: false writes no cache file to cacheDir', () async {
       final dir = fixture('no_persist_api', {'lib/a.dart': convertible});
       final cacheDir = tempDir('no_persist_cache');
@@ -1122,44 +1123,19 @@ workspace: not_a_list
       check(cacheDir.listSync()).isEmpty;
     });
 
-    test(
-      'promotes rewritten bundles on write and skips disk on dryRun',
-      () async {
-        final writePkg = fixture('promo_write', {
-          'lib/promo_w.dart': '''
-enum PromoFit { a, b }
-void promoTake(PromoFit f) {}
-void promoRun() => promoTake(PromoFit.a);
-''',
-        });
-        final cacheDir = tempDir('promo_cache');
-        addTearDown(closeDiskStores);
+    test('persists to cacheDir by default', () async {
+      final dir = fixture('persist_api', {'lib/a.dart': convertible});
+      final cacheDir = tempDir('persist_cache');
+      addTearDown(closeDiskStores);
 
-        final writeRun = await runSanitizerDetailed(Sanitizer(), [
-          p.join(writePkg.path, 'lib', 'promo_w.dart'),
-        ], cacheDir: cacheDir.path);
-        check(writeRun.result.convertedCount).equals(1);
-        check(writeRun.cache)
-            .isNotNull()
-            .has('promoted', (c) => c.promoted)
-            .isGreaterThan(0);
-
-        final dryPkg = fixture('promo_dry', {
-          'lib/promo_d.dart': '''
-enum PromoDry { x, y }
-void promoDryTake(PromoDry d) {}
-void promoDryRun() => promoDryTake(PromoDry.x);
-''',
-        });
-        final dryRun = await runSanitizerDetailed(Sanitizer(dryRun: true), [
-          p.join(dryPkg.path, 'lib', 'promo_d.dart'),
-        ], cacheDir: cacheDir.path);
-        check(dryRun.result.convertedCount).equals(1);
-        check(dryRun.cache)
-            .isNotNull()
-            .has('promoted', (c) => c.promoted)
-            .equals(0);
-      },
-    );
+      final detailed = await runSanitizerDetailed(Sanitizer(), [
+        p.join(dir.path, 'lib', 'a.dart'),
+      ], cacheDir: cacheDir.path);
+      check(detailed.result.convertedCount).equals(1);
+      check(detailed.cache)
+          .isNotNull()
+          .has('mode', (c) => c.mode)
+          .equals(CacheMode.disk);
+    });
   });
 }

@@ -16,6 +16,26 @@ void main() {
 
   Uint8List bytes(String s) => Uint8List.fromList(s.codeUnits);
 
+  ({SingleFileByteStore disk, _FailingStorage storage}) failingDisk(
+    String name, {
+    int maxPendingEntryCount = 64,
+  }) {
+    final file = File(p.join(tempDir(name).path, 'store.bin'))
+        .openSync(mode: FileMode.append);
+    addTearDown(file.closeSync);
+    final storage = _FailingStorage(FileStorage(file));
+    final disk = SingleFileByteStore(
+      storage,
+      filePageCountLog2: 11,
+      tableSlotCountLog2: 7,
+      bufferPoolCapacityLog2: 4,
+      maxPendingValueBytes: 1 << 20,
+      maxPendingEntryCount: maxPendingEntryCount,
+    );
+    addTearDown(disk.close);
+    return (disk: disk, storage: storage);
+  }
+
   group('RunByteStore and disk cache', () {
     test('persists across closeDiskStores() and reopen with diskHits', () {
       final dir = tempDir('cache_persist');
@@ -48,6 +68,32 @@ void main() {
       check(storeB.stats().diskHits).equals(1);
       check(storeB.stats().hits).equals(1);
       storeB.finish();
+    });
+
+    test('a second run reuses every entry of a 120 MB app', () {
+      final dir = tempDir('cache_large_app');
+      addTearDown(closeDiskStores);
+      RunByteStore open() => openRunByteStore(
+        persist: true,
+        ephemeral: false,
+        cacheDir: dir.path,
+        memory: freshMemory(),
+      );
+      const entries = 11500;
+      final bundle = Uint8List(10500);
+
+      final firstRun = open();
+      for (var i = 0; i < entries; i++) {
+        firstRun.putGet('$i.linked', bundle);
+      }
+      firstRun.finish();
+      closeDiskStores();
+
+      final secondRun = open();
+      for (var i = 0; i < entries; i++) {
+        secondRun.get('$i.linked');
+      }
+      check(secondRun.stats().diskHits).equals(entries);
     });
 
     test('ephemeral skips disk unless cacheDir is provided', () {
@@ -93,145 +139,90 @@ void main() {
       check(dir.listSync()).isEmpty;
     });
 
-    test('speculative entries stay invisible to another store', () {
-      final dir = tempDir('cache_spec_iso');
+    test('trial bundles reach neither another run nor the disk', () async {
+      final dir = tempDir('cache_trial');
       addTearDown(closeDiskStores);
-      final mem = freshMemory();
-
-      final storeA =
-          openRunByteStore(
-              persist: true,
-              ephemeral: false,
-              cacheDir: dir.path,
-              memory: mem,
-            )
-            ..speculative = true
-            ..beginWave()
-            ..putGet('spec.linked', bytes('trial'));
-      check(storeA.get('spec.linked'))
-          .isA<Uint8List>()
-          .deepEquals(bytes('trial'));
-      final wave = storeA.endWave();
-      check(wave).contains('spec.linked');
-
-      final storeB = openRunByteStore(
+      RunByteStore open(MemoryCachingByteStore memory) => openRunByteStore(
         persist: true,
         ephemeral: false,
         cacheDir: dir.path,
-        memory: mem,
+        memory: memory,
       );
-      check(storeB.get('spec.linked')).isNull;
+      final memory = freshMemory();
+      final storeA = open(memory);
+      final storeB = open(memory);
+
+      await storeA.trial(() async {
+        storeA.putGet('t.linked', bytes('trial'));
+        check(storeA.get('t.linked'))
+            .isA<Uint8List>()
+            .deepEquals(bytes('trial'));
+        check(storeB.get('t.linked')).isNull;
+      });
+
+      check(storeA.get('t.linked')).isNull;
       storeA.finish();
-      storeB.finish();
+      closeDiskStores();
+      check(open(freshMemory()).get('t.linked')).isNull;
     });
 
-    test('promote(toDisk: false) hits memory only; toDisk: true hits disk', () {
-      final dir = tempDir('cache_promote');
+    test('a trial that throws drops its bundles', () async {
+      final store = RunByteStore(mode: .ephemeral, memory: freshMemory());
+      await check(
+        store.trial(() async {
+          store.putGet('t.linked', bytes('trial'));
+          throw StateError('trial failed');
+        }),
+      ).throws<StateError>();
+
+      check(store.get('t.linked')).isNull;
+      store.putGet('k.linked', bytes('kept'));
+      check(store.get('k.linked')).isA<Uint8List>().deepEquals(bytes('kept'));
+    });
+
+    test('shared store serves unflushed writes', () {
+      final dir = tempDir('cache_shared');
       addTearDown(closeDiskStores);
-      final sharedMem = freshMemory();
 
-      final store =
-          openRunByteStore(
-              persist: true,
-              ephemeral: false,
-              cacheDir: dir.path,
-              memory: sharedMem,
-            )
-            ..speculative = true
-            ..beginWave()
-            ..putGet('mem_only.linked', bytes('m'))
-            ..putGet('on_disk.linked', bytes('d'))
-            ..putGet('unpromoted.linked', bytes('u'))
-            ..endWave()
-            ..promote({'mem_only.linked'}, toDisk: false);
-      check(store.stats().promoted).equals(0);
-      store.promote({'on_disk.linked'}, toDisk: true);
-      check(store.stats().promoted).equals(1);
-      store
-        ..clearSpeculative()
-        ..finish();
-
-      final memObserver = openRunByteStore(
-        persist: false,
-        ephemeral: false,
-        memory: sharedMem,
-      );
-      check(memObserver.get('mem_only.linked'))
-          .isA<Uint8List>()
-          .deepEquals(bytes('m'));
-      check(memObserver.get('on_disk.linked'))
-          .isA<Uint8List>()
-          .deepEquals(bytes('d'));
-      check(memObserver.get('unpromoted.linked')).isNull;
-
-      closeDiskStores();
-
-      final diskObserver = openRunByteStore(
+      RunByteStore open() => openRunByteStore(
         persist: true,
         ephemeral: false,
         cacheDir: dir.path,
         memory: freshMemory(),
       );
-      check(diskObserver.get('mem_only.linked')).isNull;
-      check(diskObserver.get('unpromoted.linked')).isNull;
-      check(diskObserver.get('on_disk.linked'))
+      final storeA = open();
+      final storeB = open();
+
+      storeA.putGet('s.linked', bytes('shared'));
+      check(storeB.get('s.linked'))
           .isA<Uint8List>()
-          .deepEquals(bytes('d'));
-      check(diskObserver.stats().diskHits).equals(1);
-      diskObserver.finish();
+          .deepEquals(bytes('shared'));
+      check(storeB.stats().diskHits).equals(1);
     });
 
-    test(
-      'shared store serves unflushed writes and survives concurrent close',
-      () {
-        final dir = tempDir('cache_shared_degrade');
-        addTearDown(closeDiskStores);
+    test('a run outlives a storage failure in a concurrent run', () {
+      final (:disk, :storage) = failingDisk('cache_shared_fail');
+      final storeA = RunByteStore(
+        disk: disk,
+        mode: .disk,
+        memory: freshMemory(),
+      );
+      final storeB = RunByteStore(
+        disk: disk,
+        mode: .disk,
+        memory: freshMemory(),
+      );
 
-        final storeA = openRunByteStore(
-          persist: true,
-          ephemeral: false,
-          cacheDir: dir.path,
-          memory: freshMemory(),
-        );
-        final storeB = openRunByteStore(
-          persist: true,
-          ephemeral: false,
-          cacheDir: dir.path,
-          memory: freshMemory(),
-        );
-        check(storeA.stats().mode).equals(CacheMode.disk);
-        check(storeB.stats().mode).equals(CacheMode.disk);
+      storage.fail = true;
+      check(storeA.get('missing.linked')).isNull;
 
-        storeA.putGet('s.linked', bytes('shared'));
-        check(storeB.get('s.linked'))
-            .isA<Uint8List>()
-            .deepEquals(bytes('shared'));
-        check(storeB.stats().diskHits).equals(1);
-
-        storeB
-          ..speculative = true
-          ..putGet('z.linked', bytes('spec'));
-
-        // Simulate a concurrent run degrading and closing the shared store.
-        closeDiskStores();
-
-        check(storeB.get('x.linked')).isNull;
-        storeB
-          ..putGet('y.linked', bytes('after'))
-          ..promote({'z.linked'}, toDisk: true)
-          ..finish();
-        check(storeB.stats().mode).equals(CacheMode.memoryFallback);
-
-        final storeC = openRunByteStore(
-          persist: true,
-          ephemeral: false,
-          cacheDir: dir.path,
-          memory: freshMemory(),
-        );
-        check(storeC.stats().mode).equals(CacheMode.disk);
-        storeC.finish();
-      },
-    );
+      check(storeB.stats().mode).equals(CacheMode.memoryFallback);
+      check(storeB.get('x.linked')).isNull;
+      storeB
+        ..putGet('y.linked', bytes('after'))
+        ..finish();
+      check(storeB.get('y.linked')).isA<Uint8List>().deepEquals(bytes('after'));
+    });
 
     test(
       'pruneLegacyShards deletes hex dirs, temp files, and legacy cache.bin',
@@ -271,25 +262,11 @@ void main() {
     );
 
     test('storageFailure on get degrades RunByteStore to memoryFallback', () {
-      final dir = tempDir('cache_fail_get');
-      final file = File(p.join(dir.path, 'store.bin'))
-          .openSync(mode: FileMode.append);
-      addTearDown(file.closeSync);
-      final storage = _FailingStorage(FileStorage(file));
-      final disk = SingleFileByteStore(
-        storage,
-        filePageCountLog2: 11,
-        tableSlotCountLog2: 7,
-        bufferPoolCapacityLog2: 4,
-        maxPendingValueBytes: 1 << 20,
-        maxPendingEntryCount: 64,
-      );
-      addTearDown(disk.close);
+      final (:disk, :storage) = failingDisk('cache_fail_get');
 
       final store = RunByteStore(
         disk: disk,
         mode: .disk,
-        diskPath: file.path,
         memory: freshMemory(),
       );
       storage.fail = true;
@@ -303,57 +280,27 @@ void main() {
       check(store.get('mem.linked')).isA<Uint8List>().deepEquals(bytes('ok'));
     });
 
-    test('storageFailure on promote and finish degrades to memoryFallback', () {
-      final promoteDir = tempDir('cache_fail_promote');
-      final promoteFile = File(p.join(promoteDir.path, 'promote.bin'))
-          .openSync(mode: FileMode.append);
-      addTearDown(promoteFile.closeSync);
-      final promoteStorage = _FailingStorage(FileStorage(promoteFile));
-      final promoteDisk = SingleFileByteStore(
-        promoteStorage,
-        filePageCountLog2: 11,
-        tableSlotCountLog2: 7,
-        bufferPoolCapacityLog2: 4,
-        maxPendingValueBytes: 1 << 20,
+    test('storageFailure on put and finish degrades to memoryFallback', () {
+      final (disk: putDisk, storage: putStorage) = failingDisk(
+        'cache_fail_put',
         maxPendingEntryCount: 1,
       );
-      addTearDown(promoteDisk.close);
-
-      final promoteStore =
-          RunByteStore(
-              disk: promoteDisk,
-              mode: .disk,
-              diskPath: promoteFile.path,
-              memory: freshMemory(),
-            )
-            ..speculative = true
-            ..beginWave()
-            ..putGet('p.linked', bytes('promo'))
-            ..endWave();
-      promoteStorage.fail = true;
-      promoteStore.promote({'p.linked'}, toDisk: true);
-      check(promoteStore.stats().promoted).equals(0);
-      check(promoteStore.stats().mode).equals(CacheMode.memoryFallback);
-
-      final finishDir = tempDir('cache_fail_finish');
-      final finishFile = File(p.join(finishDir.path, 'finish.bin'))
-          .openSync(mode: FileMode.append);
-      addTearDown(finishFile.closeSync);
-      final finishStorage = _FailingStorage(FileStorage(finishFile));
-      final finishDisk = SingleFileByteStore(
-        finishStorage,
-        filePageCountLog2: 11,
-        tableSlotCountLog2: 7,
-        bufferPoolCapacityLog2: 4,
-        maxPendingValueBytes: 1 << 20,
-        maxPendingEntryCount: 64,
+      final putStore = RunByteStore(
+        disk: putDisk,
+        mode: .disk,
+        memory: freshMemory(),
       );
-      addTearDown(finishDisk.close);
+      putStorage.fail = true;
+      putStore.putGet('p.linked', bytes('v'));
+      check(putStore.stats().mode).equals(CacheMode.memoryFallback);
+
+      final (disk: finishDisk, storage: finishStorage) = failingDisk(
+        'cache_fail_finish',
+      );
 
       final finishStore = RunByteStore(
         disk: finishDisk,
         mode: .disk,
-        diskPath: finishFile.path,
         memory: freshMemory(),
       )..putGet('k.linked', bytes('v'));
       finishStorage.fail = true;

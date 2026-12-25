@@ -9,10 +9,12 @@ import 'package:analyzer/src/dart/analysis/single_file_byte_store.dart';
 import 'package:cli_util/cli_util.dart';
 import 'package:path/path.dart' as p;
 
-/// Process-wide in-memory cache of non-speculative SDK and package bundles.
+/// Process-wide in-memory cache of SDK, package and project bundles.
 final _sharedMemory = MemoryCachingByteStore(NullByteStore(), 128 << 20);
 
-/// At most one open [SingleFileByteStore] per cache directory in this isolate.
+/// The one [SingleFileByteStore] per cache directory this isolate may open.
+/// Concurrent runs share it, so no run closes it: after a storage failure it
+/// closes its own file and answers every call without disk.
 final _diskStores = <String, SingleFileByteStore>{};
 
 final _legacyShardDir = RegExp(r'^[0-9a-f]{2}$');
@@ -49,202 +51,92 @@ final class CacheStats({
 
   /// Cache hits served from the disk store into memory.
   required final int diskHits,
-
-  /// Speculative entries promoted to the disk store on commit.
-  required final int promoted,
 }) {
   /// Creates a cache statistics snapshot.
   this;
 }
 
-/// Per-run [ByteStore] layering speculative isolation over the shared memory
-/// and disk tiers.
+/// Per-run [ByteStore] over the shared memory and disk tiers, which keeps the
+/// bundles of a [trial] out of both.
 ///
-/// Only `.unlinked2`, `.linked`, and `.linked.digest` keys are retained:
-/// `AnalysisDriver` also emits `.resolved` / `.resolved2` error+index bundles
-/// for `getErrors` and `getIndex`, which `shorthand` never calls. While
-/// [speculative] is true, writes go only to a run-local map until [promote].
+/// Only `.unlinked2` and `.linked` keys are retained: each resolve also puts a
+/// `.resolved` bundle of errors and index, which `shorthand` never reads.
 final class RunByteStore({
-  required SingleFileByteStore? disk,
   required final CacheMode _mode,
-  required final String? _diskPath,
-  final String? _diskKey,
+  final SingleFileByteStore? _disk,
   MemoryCachingByteStore? memory,
 }) implements ByteStore {
   /// Creates a per-run byte store over [memory] (defaulting to the shared
-  /// process-wide memory cache) and an optional shared [disk] store at
-  /// [_diskPath] (registered under [_diskKey] when managed by
-  /// [openRunByteStore]).
+  /// process-wide memory cache) and an optional shared [_disk] store.
   this;
 
   final MemoryCachingByteStore _memory = memory ?? _sharedMemory;
-  SingleFileByteStore? _opened = disk;
-  bool _degraded = false;
 
-  /// When true, writes stay in the run-local speculative map instead of the
-  /// shared memory and disk tiers.
-  bool speculative = false;
-  final _speculative = <String, Uint8List>{};
-  final _waveKeys = <String>{};
+  /// Bundles of the running [trial]; null outside one.
+  Map<String, Uint8List>? _trial;
   var _hits = 0;
   var _misses = 0;
   var _diskHits = 0;
-  var _promoted = 0;
-
-  SingleFileByteStore? _usableDisk() {
-    if (_degraded) return null;
-    final opened = _opened;
-    if (opened == null) return null;
-    if (_diskKey case final key? when !identical(_diskStores[key], opened)) {
-      _degraded = true;
-      _opened = null;
-      return null;
-    }
-    if (opened.storageFailure != null) {
-      _degrade();
-      return null;
-    }
-    return opened;
-  }
 
   static bool _isRetainedKey(String key) =>
-      key.endsWith('.unlinked2') ||
-      key.endsWith('.linked') ||
-      key.endsWith('.linked.digest');
+      key.endsWith('.unlinked2') || key.endsWith('.linked');
 
-  static bool _isStorableKey(String key) =>
-      key.isNotEmpty &&
-      key.length <= 100 &&
-      key != '.' &&
-      !key.contains('..') &&
-      key.codeUnits.every(
-        (c) =>
-            (c >= 0x61 && c <= 0x7A) ||
-            (c >= 0x30 && c <= 0x39) ||
-            c == 0x2E ||
-            c == 0x5F,
-      );
+  /// Runs [body], keeping every bundle it writes to itself and dropping them
+  /// at the end: a resolve of unverified text would fill the shared tiers with
+  /// bundles no other run can use.
+  Future<T> trial<T>(Future<T> Function() body) async {
+    _trial = {};
+    try {
+      return await body();
+    } finally {
+      _trial = null;
+    }
+  }
 
   @override
   Uint8List? get(String key) {
     if (!_isRetainedKey(key)) return null;
-    if (speculative) {
-      if (_speculative[key] case final spec?) {
-        _waveKeys.add(key);
-        _hits++;
-        return spec;
-      }
-    }
-    if (_memory.get(key) case final cached?) {
+    final bytes = _trial?[key] ?? _memory.get(key) ?? _diskBytes(key);
+    if (bytes == null) {
+      _misses++;
+    } else {
       _hits++;
-      return cached;
     }
-    if (_isStorableKey(key)) {
-      if (_usableDisk() case final disk?) {
-        final fromDisk = disk.get(key);
-        if (disk.storageFailure != null) {
-          _degrade();
-          _misses++;
-          return null;
-        }
-        if (fromDisk != null) {
-          _memory.putGet(key, fromDisk);
-          _hits++;
-          _diskHits++;
-          return fromDisk;
-        }
-      }
-    }
-    _misses++;
-    return null;
+    return bytes;
+  }
+
+  Uint8List? _diskBytes(String key) {
+    final bytes = _disk?.get(key);
+    if (bytes == null) return null;
+    _diskHits++;
+    return _memory.putGet(key, bytes);
   }
 
   @override
   Uint8List putGet(String key, Uint8List bytes) {
     if (!_isRetainedKey(key)) return bytes;
-    if (speculative) {
-      _speculative[key] = bytes;
-      _waveKeys.add(key);
-      return bytes;
-    }
-    _memory.putGet(key, bytes);
-    if (_isStorableKey(key)) {
-      if (_usableDisk() case final disk?) {
-        disk.putGet(key, bytes);
-        if (disk.storageFailure != null) _degrade();
-      }
-    }
-    return bytes;
+    if (_trial case final trial?) return trial[key] = bytes;
+    _disk?.putGet(key, bytes);
+    return _memory.putGet(key, bytes);
   }
 
   @override
   void release(Iterable<String> keys) {}
 
-  /// Starts recording speculative keys read or written during one resolve wave.
-  void beginWave() => _waveKeys.clear();
-
-  /// Returns a snapshot of the speculative keys recorded since [beginWave].
-  Set<String> endWave() => {..._waveKeys};
-
-  /// Promotes speculative entries in [keys] to memory, and to disk when
-  /// [toDisk] is true.
-  void promote(Set<String> keys, {required bool toDisk}) {
-    for (final key in keys) {
-      final bytes = _speculative[key];
-      if (bytes == null) continue;
-      _memory.putGet(key, bytes);
-      if (toDisk && _isStorableKey(key)) {
-        if (_usableDisk() case final disk?) {
-          disk.putGet(key, bytes);
-          if (disk.storageFailure != null) {
-            _degrade();
-          } else {
-            _promoted++;
-          }
-        }
-      }
-    }
-  }
-
-  /// Clears run-local speculative entries and wave tracking.
-  void clearSpeculative() {
-    _speculative.clear();
-    _waveKeys.clear();
-  }
-
-  /// Flushes any pending writes on the shared disk store without closing it.
-  void finish() {
-    if (_usableDisk() case final disk?) {
-      disk.flush();
-      if (disk.storageFailure != null) _degrade();
-    }
-  }
-
-  void _degrade() {
-    _degraded = true;
-    final opened = _opened;
-    if (opened != null) {
-      if (_diskKey case final key?) {
-        if (identical(_diskStores[key], opened)) {
-          _diskStores.remove(key);
-          opened.close();
-        }
-      } else {
-        opened.close();
-      }
-    }
-    _opened = null;
-  }
+  /// Flushes any pending writes on the shared disk store.
+  void finish() => _disk?.flush();
 
   /// Snapshot of cache hits, misses, and current backing mode.
-  CacheStats stats() => CacheStats(
-    mode: _degraded ? .memoryFallback : _mode,
-    path: _degraded ? null : _diskPath,
-    hits: _hits,
-    misses: _misses,
-    diskHits: _diskHits,
-    promoted: _promoted,
-  );
+  CacheStats stats() {
+    final diskFailed = _disk?.storageFailure != null;
+    return .new(
+      mode: diskFailed ? .memoryFallback : _mode,
+      path: diskFailed ? null : _disk?.filePath,
+      hits: _hits,
+      misses: _misses,
+      diskHits: _diskHits,
+    );
+  }
 }
 
 /// Opens a [RunByteStore] for one sanitizer run.
@@ -257,67 +149,42 @@ RunByteStore openRunByteStore({
   String? cacheDir,
   MemoryCachingByteStore? memory,
 }) {
-  if (!persist) {
-    return RunByteStore(
-      disk: null,
-      mode: .notPersisted,
-      diskPath: null,
-      memory: memory,
-    );
-  }
-  if (ephemeral && cacheDir == null) {
-    return RunByteStore(
-      disk: null,
-      mode: .ephemeral,
-      diskPath: null,
-      memory: memory,
-    );
-  }
+  RunByteStore inMemory(CacheMode mode) => .new(mode: mode, memory: memory);
+  if (!persist) return inMemory(.notPersisted);
+  if (ephemeral && cacheDir == null) return inMemory(.ephemeral);
   final dir = cacheDir ?? _defaultCacheDir();
-  if (dir == null) {
-    return RunByteStore(
-      disk: null,
-      mode: .memoryFallback,
-      diskPath: null,
-      memory: memory,
-    );
-  }
+  if (dir == null) return inMemory(.memoryFallback);
   try {
-    final cacheDirPath = p.normalize(p.absolute(dir));
-    Directory(cacheDirPath).createSync(recursive: true);
-    var store = _diskStores[cacheDirPath];
-    if (store != null && store.storageFailure != null) {
-      _diskStores.remove(cacheDirPath);
-      store.close();
-      store = null;
-    }
-    if (store == null) {
-      pruneLegacyShards(cacheDirPath);
-      store = SingleFileByteStore.inDirectory(
-        cacheDirPath,
-        filePageCountLog2: 16,
-        tableSlotCountLog2: 14,
-        bufferPoolCapacityLog2: 10,
-        maxPendingValueBytes: 8 << 20,
-        maxPendingEntryCount: 512,
-      );
-      _diskStores[cacheDirPath] = store;
-    }
-    return RunByteStore(
-      disk: store,
+    return .new(
+      disk: _diskStoreIn(p.normalize(p.absolute(dir))),
       mode: .disk,
-      diskPath: store.filePath,
-      diskKey: cacheDirPath,
       memory: memory,
     );
   } on Exception {
-    return RunByteStore(
-      disk: null,
-      mode: .memoryFallback,
-      diskPath: null,
-      memory: memory,
-    );
+    return inMemory(.memoryFallback);
   }
+}
+
+/// The open store of [dir], or a new one when there is none or it has failed.
+///
+/// 512 MiB holds about four Flutter apps of 1,600 libraries, at 120 MB in
+/// 11,500 entries each. The table has over twice the slots those entries need,
+/// as a full bucket evicts while pages are still free, and the buffer pool
+/// holds the whole table.
+SingleFileByteStore _diskStoreIn(String dir) {
+  if (_diskStores[dir] case final open? when open.storageFailure == null) {
+    return open;
+  }
+  Directory(dir).createSync(recursive: true);
+  pruneLegacyShards(dir);
+  return _diskStores[dir] = .inDirectory(
+    dir,
+    filePageCountLog2: 19,
+    tableSlotCountLog2: 17,
+    bufferPoolCapacityLog2: 11,
+    maxPendingValueBytes: 8 << 20,
+    maxPendingEntryCount: 512,
+  );
 }
 
 String? _defaultCacheDir() {
